@@ -1,0 +1,15 @@
+{$JRM_DOMAIN:localhost} {
+	{$JRM_TLS_DIRECTIVE}
+	@restricted {
+		path /admin /admin/* /api/v1/admin /api/v1/admin/*
+		not remote_ip {$JRM_ADMIN_CIDRS:0.0.0.0/0 ::/0}
+	}
+	respond @restricted 403
+	request_body {
+		max_size 4194304
+	}
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy server:8080 {
+		flush_interval -1
+	}
+}

@@ -1,0 +1,27 @@
+services:
+  worker:
+    environment:
+      JRM_JASNA_BIN: /fixtures/jasna
+      PATH: /fixtures:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin
+    volumes: !override
+      - work:/work
+      - ../../tests/fixtures:/fixtures:ro
+    deploy: !reset null
+  gateway:
+    image: ${JRM_TEST_CADDY:-caddy:2-alpine}
+    ports: !override []
+    environment:
+      JRM_DOMAIN: gateway
+      JRM_TLS_DIRECTIVE: tls internal
+  client:
+    image: jrm-share-client:${JRM_TEST_VERSION:-1.0.0}
+    volumes:
+      - software-client:/data
+      - software-media:/media/videos
+      - ../../tests:/tests:ro
+    networks: [edge]
+    depends_on:
+      gateway: { condition: service_started }
+volumes:
+  software-client:
+  software-media:

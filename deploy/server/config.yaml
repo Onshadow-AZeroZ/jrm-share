@@ -1,0 +1,10 @@
+name: JRM Share
+minimum_free: 2147483648
+storage_factor: 4
+workspaces: 1
+queue_limit: 600
+max_input: 64424509440
+upload_lease: 300
+result_ttl: 86400
+queued_ttl: 1209600
+execution_timeout: 43200

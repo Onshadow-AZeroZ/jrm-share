@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export JRM_TEST_VERSION=${JRM_TEST_VERSION:-1.0.0}
+export JRM_SERVER_IMAGE="jrm-share-server:$JRM_TEST_VERSION"
+export JRM_WORKER_IMAGE="jrm-share-worker:$JRM_TEST_VERSION"
+export JRM_SECRETS_DIR="$(mktemp -d)"
+compose=(docker compose -p "jrm-share-software-$$" -f deploy/server/compose.yaml -f tests/compose.software.yaml)
+cleanup() {
+  code=$?
+  trap - EXIT
+  if ((code != 0)); then "${compose[@]}" logs --tail=50 >&2 || true; fi
+  "${compose[@]}" down -v --remove-orphans >/dev/null || true
+  rm -rf -- "$JRM_SECRETS_DIR"
+  exit "$code"
+}
+trap cleanup EXIT
+./scripts/server-secrets.sh
+"${compose[@]}" up -d --no-build --wait postgres server gateway worker
+# Initialize the test media volume as the image user. Production uses a media bind mount.
+"${compose[@]}" run --rm --no-deps -u 0 client chown 10001:10001 /media/videos
+"${compose[@]}" up -d --no-build client
+tries=0
+until "${compose[@]}" exec -T gateway test -f /data/caddy/pki/authorities/local/root.crt; do
+  sleep 1
+  (( ++tries < 25 )) || exit 1
+done
+"${compose[@]}" exec -T gateway cat /data/caddy/pki/authorities/local/root.crt |
+  "${compose[@]}" exec -T client sh -c 'cat >/tmp/jrm-software-ca.pem'
+fixture_password=fixture-password-123456
+printf '%s\n%s\n' "$fixture_password" "$fixture_password" |
+  "${compose[@]}" exec -T server python -m jrmshare.manage server init-account admin
+printf '%s\n%s\n' "$fixture_password" "$fixture_password" |
+  "${compose[@]}" exec -T client python -m jrmshare.manage client init-account local
+
+restart_tracker=
+if [[ ${JRM_TEST_RESTART:-1} == 1 ]]; then
+  (
+    for ((attempt=0; attempt<100; attempt++)); do
+      if "${compose[@]}" exec -T client test -f /tmp/jrm-software-upload-ready; then
+        "${compose[@]}" restart postgres server
+        "${compose[@]}" up -d --no-build --wait postgres server
+        "${compose[@]}" exec -T client touch /tmp/jrm-software-upload-resume
+        exit 0
+      fi
+      sleep 1
+    done
+    exit 1
+  ) &
+  restart_tracker=$!
+fi
+"${compose[@]}" exec -T -e PYTHONPATH=/app -e "JRM_TEST_RESTART=${JRM_TEST_RESTART:-1}" client python /tests/software.py
+if [[ -n $restart_tracker ]]; then
+  wait "$restart_tracker"
+  "${compose[@]}" restart client
+  "${compose[@]}" up -d --no-build client
+  "${compose[@]}" exec -T client python -m jrmshare.manage client backup /tmp/jrm-software-backup.sqlite3
+  "${compose[@]}" exec -T client python -c '
+import sqlite3
+with sqlite3.connect("/tmp/jrm-software-backup.sqlite3") as db:
+    assert db.execute("SELECT count(*) FROM jobs WHERE state=?", ("COMPLETED",)).fetchone()[0] == 3
+print("PASS: PostgreSQL and Server restart resume, Client restart and SQLite backup persistence")'
+fi

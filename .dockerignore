@@ -1,0 +1,16 @@
+**
+!requirements.txt
+!jrmshare/
+!jrmshare/**/*.py
+!jrmshare/migrations/
+!jrmshare/migrations/**/*.sql
+!web/
+!web/package.json
+!web/package-lock.json
+!web/tsconfig.json
+!web/index.html
+!web/src/
+!web/src/**/*.ts
+!web/src/**/*.tsx
+!web/src/**/*.css
+**/__pycache__/

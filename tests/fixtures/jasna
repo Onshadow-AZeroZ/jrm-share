@@ -1,0 +1,22 @@
+#!/usr/bin/env python
+"""Software integration fixture, intentionally excluded from the build context."""
+import argparse
+import subprocess
+import sys
+import time
+
+if "--version" in sys.argv:
+    print("Jasna 0.12.3")
+    sys.exit(0)
+if "--activation-status" in sys.argv:
+    sys.exit(0)
+parser = argparse.ArgumentParser()
+for flag in ("input", "output", "working-directory", "codec", "sharpen", "restoration-model-name", "cq",
+             "detection-score-threshold", "max-clip-size", "temporal-overlap"):
+    parser.add_argument("--" + flag)
+args = parser.parse_args()
+print("25% |###  | 4/16 [1.0fps]", flush=True)
+time.sleep(2)
+subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-i", args.input, "-vf", "negate",
+                "-c:v", "libx264", "-threads", "1", "-an", args.output], check=True)
+print("100% |#####| 16/16 [8.0fps]", flush=True)

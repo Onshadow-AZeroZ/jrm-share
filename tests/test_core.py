@@ -1,0 +1,119 @@
+import json
+import os
+import sqlite3
+import tempfile
+import time
+import unittest
+import uuid
+from pathlib import Path
+from unittest.mock import patch
+
+from jrmshare import capabilities, common, db, media, replacement, transfer
+from jrmshare.server_range import byte_range
+
+
+class CapabilityTests(unittest.TestCase):
+    def setUp(self):
+        self.flags = {"--input", "--output", "--working-directory", "--codec", "--cq",
+                      "--restoration-model-name", "--sharpen"}
+        self.cap = capabilities.profile("0.12.3", self.flags)
+
+    def test_safe_cli_snapshot(self):
+        params = capabilities.validated(self.cap, {"codec": "h264", "cq": 30})
+        command = capabilities.command("/opt/jasna/jasna", "/work/id/scratch", "/work/id/input.mp4",
+                                       "/work/id/result.mkv", self.cap, params, self.cap)
+        self.assertEqual(command[:7], ["/opt/jasna/jasna", "--input", "/work/id/input.mp4", "--output",
+                                       "/work/id/result.mkv", "--working-directory", "/work/id/scratch"])
+        self.assertNotIn("--output-container", command)
+        self.assertIn("basicvsrpp", command)
+
+    def test_rejects_unknown_flags_types_and_tampered_snapshots(self):
+        for value in ({"working-directory": "/tmp"}, {"sharpen": float("nan")}, {"cq": True},
+                      {"cq": 52}, {"codec": "h264 --device cpu"}):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                capabilities.validated(self.cap, value)
+        with self.assertRaises(ValueError):
+            capabilities.command("b", "w", "s", "o", dict(self.cap, version="invalid"), {}, self.cap)
+        self.assertIsNone(capabilities.profile("0.99.0", self.flags))
+
+    def test_parse_progress_ignores_free_text(self):
+        self.assertIsNone(capabilities.progress("Token from an unexpected child message"))
+        self.assertEqual(capabilities.progress("52%|████ | 52/100 [00:10<00:09, 4.0it/s]")["eta"], 12)
+
+
+class StorageTests(unittest.TestCase):
+    def test_http_range(self):
+        self.assertEqual(byte_range(None, 10), (0, 9))
+        self.assertEqual(byte_range("bytes=-4", 10), (6, 9))
+        self.assertEqual(byte_range("bytes=2-", 10), (2, 9))
+        self.assertEqual(byte_range("bytes=2-14", 10), (2, 9))
+        for value in ("bytes=-0", "bytes=10-", "bytes=4-3", "bytes=1-2,4-5", "bytes=-"):
+            self.assertIsNone(byte_range(value, 10))
+
+    def test_media_path_stays_under_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mount = Path(directory) / "videos"
+            mount.mkdir()
+            (mount / "actual.mp4").write_bytes(b"video")
+            (mount / "escape.mp4").symlink_to("/etc/passwd")
+            with patch.object(media, "MEDIA", Path(directory)):
+                with media.source_file({"mount": "videos"}, "actual.mp4") as fd:
+                    self.assertEqual(os.read(fd, 5), b"video")
+                for value in ("../actual.mp4", "escape.mp4", "/etc/passwd", "a\\..\\escape.mp4"):
+                    with self.subTest(value=value), self.assertRaises((OSError, media.Invalid)):
+                        with media.source_file({"mount": "videos"}, value):
+                            pass
+
+    def test_durable_sqlite_migrations(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(db, "DATA", Path(directory)):
+            db.migrate("client")
+            db.migrate("client")
+            with db.local() as sqlite:
+                self.assertEqual(sqlite.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+                self.assertEqual(sqlite.execute("SELECT count(*) FROM schema_version").fetchone()[0], 1)
+                with self.assertRaises(sqlite3.IntegrityError):
+                    sqlite.execute("INSERT INTO sessions VALUES ('a','missing','csrf',1)")
+
+
+class ReplacementTests(unittest.TestCase):
+    def test_restart_after_atomic_exchange(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root = base / "media"
+            root.mkdir()
+            artifacts = base / "artifacts"
+            artifacts.mkdir()
+            original = root / "clip.mp4"
+            original.write_bytes(b"original video")
+            vid, tid, jid = (uuid.uuid4().hex for _ in range(3))
+            item = artifacts / (vid + ".mp4")
+            item.write_bytes(b"edited video")
+            original_info = media.identity(original.stat())
+            row = {"aid": vid, "path": original.name, "result_ext": "mp4", "result_size": item.stat().st_size,
+                   "result_sha": media.file_digest(item)}
+            tx = {"id": tid, "job_id": jid, "stage": "planned", "mode": "replace", "destination": original.name,
+                  "original": common.document(original_info), "original_sha": media.file_digest(original),
+                  "staged": None}
+            root_desc = {"mount": "media"}
+            flags = []
+            def persist(transaction, state, job_state=None, **fields):
+                flags.append(state)
+                transaction.update(stage=state, **fields)
+            real_rename = replacement.rename
+            def crash(*args):
+                real_rename(*args)
+                raise OSError("test interruption after filesystem exchange")
+            with (patch.object(media, "MEDIA", base), patch.object(transfer, "ARTIFACTS", artifacts),
+                  patch.object(replacement, "set_stage", side_effect=persist)):
+                with patch.object(replacement, "rename", side_effect=crash), self.assertRaises(OSError):
+                    replacement.finalize(tx, row, root_desc)
+                self.assertEqual(tx["stage"], "staged")
+                self.assertEqual((root / (".jrm-" + tid + ".backup")).read_bytes(), b"original video")
+                self.assertEqual(original.read_bytes(), b"edited video")
+                replacement.finalize(tx, row, root_desc)
+                self.assertEqual(flags[-2:], ["committed", "cleaned"])
+                self.assertEqual(list(root.iterdir()), [original])
+
+
+if __name__ == "__main__":
+    unittest.main()

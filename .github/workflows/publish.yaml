@@ -1,0 +1,69 @@
+name: Build and publish ACR images
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Semantic version
+        required: true
+        default: 1.0.0
+      publish:
+        type: boolean
+        description: Push to ACR
+        default: false
+      latest:
+        type: boolean
+        description: Update the latest tag
+        default: false
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: read
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    env:
+      ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+      ACR_NAMESPACE: ${{ secrets.ACR_NAMESPACE }}
+      JRM_VERSION_INPUT: ${{ inputs.version }}
+      JRM_PUBLISH_LATEST: ${{ inputs.latest && '1' || '0' }}
+      JRM_CACHE_FROM: type=gha
+      JRM_CACHE_TO: type=gha,mode=max
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: crazy-max/ghaction-github-runtime@3cb05d89e1f492524af3d41a1c98c83bc3025124 # v3
+      - name: Resolve publish version
+        run: |
+          version="${JRM_VERSION_INPUT:-${GITHUB_REF_NAME#v}}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]
+          printf 'JRM_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
+      - name: Build amd64 images for verification
+        run: scripts/images.sh build all
+      - name: Software integration test
+        env:
+          JRM_TEST_VERSION: ${{ env.JRM_VERSION }}
+        run: scripts/test-software.sh
+      - name: Scan image
+        uses: aquasecurity/trivy-action@0.35.0
+        with:
+          image-ref: jrm-share-worker:${{ env.JRM_VERSION }}
+          format: table
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+      - name: Log in to ACR
+        if: github.ref_type == 'tag' || inputs.publish
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.ACR_REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+      - name: Publish versioned images
+        if: github.ref_type == 'tag' || inputs.publish
+        run: scripts/images.sh publish all
+      - name: Verify ARM64 client basic startup
+        if: github.ref_type != 'tag' && !inputs.publish
+        run: |
+          JRM_CLIENT_PLATFORMS=linux/arm64 JRM_IMAGE_PREFIX=validation/ scripts/images.sh build client
+          docker run --platform linux/arm64 --rm "validation/jrm-share-client:$JRM_VERSION" python -m jrmshare.manage client migrate

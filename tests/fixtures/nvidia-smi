@@ -1,0 +1,5 @@
+#!/bin/sh
+case "$*" in
+  *query-gpu*) printf "%s\n" "Software fixture, test, 8192, 100, 0, 30, 10" ;;
+  *) printf "%s\n" "Software fixture CUDA Version: 13.0" ;;
+esac

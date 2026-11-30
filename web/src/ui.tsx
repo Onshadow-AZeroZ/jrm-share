@@ -1,0 +1,175 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
+import { AlertCircle, ChevronLeft, ChevronRight, CircleCheck, Clapperboard, LoaderCircle, X } from "lucide-react";
+import { admin, api, phases, prefix, reasons } from "./api";
+import type { Account, Params } from "./api";
+
+export function useLoad<T>(path: string | null, initial: T, interval = 0, events = false) {
+  const [data, set] = useState(initial);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(!!path);
+  const key = useRef(0);
+  const reload = useCallback(async () => {
+    if (!path) return;
+    const current = ++key.current;
+    try {
+      const next = await api<T>(path);
+      if (current === key.current) { set(next); setError(""); }
+    } catch (e) {
+      if (current === key.current) setError((e as Error).message);
+    } finally {
+      if (current === key.current) setLoading(false);
+    }
+  }, [path]);
+  useEffect(() => {
+    if (path) { setLoading(true); setError(""); void reload(); }
+    const timer = path && interval ? setInterval(() => void reload(), interval) : undefined;
+    let source: EventSource | undefined;
+    if (path && events) {
+      source = new EventSource(prefix + "/events");
+      source.onmessage = () => void reload();
+    }
+    return () => { ++key.current; clearInterval(timer); source?.close(); };
+  }, [path, interval, events, reload]);
+  return { data, error, loading, reload };
+}
+
+export function useAction() {
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [working, setWorking] = useState(false);
+  async function act(action: () => Promise<unknown>, success = "") {
+    setWorking(true); setError(""); setNotice("");
+    try { await action(); setNotice(success); return true; }
+    catch (e) { setError((e as Error).message); return false; }
+    finally { setWorking(false); }
+  }
+  return { error, notice, working, act, setError };
+}
+
+export function Alert({ error, notice }: { error?: string; notice?: string }) {
+  if (!error && !notice) return null;
+  const Icon = error ? AlertCircle : CircleCheck;
+  return <div className={"alert " + (error ? "negative" : "positive")} role={error ? "alert" : "status"}>
+    <Icon size={17} /><span>{error || notice}</span>
+  </div>;
+}
+
+export function Empty({ children }: { children: ReactNode }) {
+  return <div className="empty">{children}</div>;
+}
+export function Busy() {
+  return <div className="empty"><LoaderCircle className="spinner" size={23} /><span>读取中</span></div>;
+}
+
+export function Brand() {
+  return <div className="brand"><div className="brand-icon"><Clapperboard size={23} strokeWidth={1.9} /></div>
+    <span>JRM <strong>Share</strong></span></div>;
+}
+
+export function Header({ title, subtitle, children }: { title: string; subtitle?: string; children?: ReactNode }) {
+  return <header className="heading"><div><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>{children && <div className="actions">{children}</div>}</header>;
+}
+
+export function Panel({ title, children, tools }: { title?: string; children: ReactNode; tools?: ReactNode }) {
+  return <section className="panel">{(title || tools) && <div className="panel-title"><h2>{title}</h2>{tools}</div>}
+    {children}</section>;
+}
+
+export function Status({ state }: { state?: string }) {
+  const color = ["COMPLETED", "APPROVED", "CLEANED", "online", "ready"].includes(state ?? "") ? "green"
+    : ["FAILED", "CANCELED", "EXPIRED", "REJECTED", "failed", "offline"].includes(state ?? "") ? "red"
+    : ["AWAITING_REVIEW", "WAITING_GPU", "QUEUED", "PAUSED"].includes(state ?? "") ? "amber"
+    : ["PROCESSING", "RUNNING", "UPLOADING", "DOWNLOADING", "SAVING"].includes(state ?? "") ? "blue" : "grey";
+  return <span className={"status " + color}><i />{phases[state ?? ""] ?? state ?? "—"}</span>;
+}
+
+export function ErrorText({ value }: { value?: string }) {
+  return value ? <small className="error-text">{reasons[value] ?? value}</small> : null;
+}
+
+export function Field({ label, children }: { label: string; children: ReactNode }) {
+  return <label className="field"><span>{label}</span>{children}</label>;
+}
+
+export function Paging({ offset, size, more, set }: { offset: number; size: number; more: boolean; set: (n: number) => void }) {
+  return <div className="paging"><button type="button" aria-label="上一页" disabled={!offset} onClick={() => set(offset - size)}><ChevronLeft size={17}/></button>
+    <span>第 {Math.floor(offset / size) + 1} 页</span><button type="button" aria-label="下一页" disabled={!more} onClick={() => set(offset + size)}><ChevronRight size={17}/></button></div>;
+}
+
+export function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  return <dialog ref={dialog} onCancel={e => { e.preventDefault(); close(); }}>
+    <div className="panel-title"><h2>{title}</h2><button className="icon-button" aria-label="关闭" onClick={close}><X size={20}/></button></div>
+    <div className="modal-body">{children}</div>
+  </dialog>;
+}
+
+export function Login({ done }: { done: (account: Account) => void }) {
+  const a = useAction();
+  function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const values = new FormData(e.currentTarget);
+    void a.act(async () => done(await api<Account>("/login", "POST", {
+      username: values.get("username"), password: values.get("password"),
+    })));
+  }
+  return <div className="login-shell"><main className="login"><Brand />
+    <h1>{admin ? "登录管理后台" : "登录本地工作台"}</h1>
+    <Alert error={a.error} />
+    <form onSubmit={submit} className="stack">
+      <Field label="账户"><input name="username" autoComplete="username" required autoFocus /></Field>
+      <Field label="密码"><input name="password" type="password" autoComplete="current-password" required /></Field>
+      <button className="primary" disabled={a.working}>登录</button>
+    </form>
+  </main></div>;
+}
+
+export function PasswordForm({ done }: { done: () => void }) {
+  const a = useAction();
+  return <form className="stack narrow" onSubmit={e => {
+    e.preventDefault();
+    const values = Object.fromEntries(new FormData(e.currentTarget));
+    void a.act(async () => { await api("/password", "POST", values); done(); });
+  }}>
+    <Alert error={a.error} />
+    <Field label="当前密码"><input name="current" type="password" autoComplete="current-password" required /></Field>
+    <Field label="新密码"><input name="new" type="password" autoComplete="new-password" minLength={12} required /></Field>
+    <button disabled={a.working}>修改密码</button>
+  </form>;
+}
+
+export type Parameter = { type: string; label: string; group: string; default: string | number | boolean | null;
+  options?: string[]; min?: number; max?: number; step?: number; description?: string; depends?: Record<string, { less_than_half: boolean }> };
+export type Profile = { version: string; jasna: string; parameters: Record<string, Parameter>; defaults: Params };
+
+export function Parameters({ profile, values, set }: { profile: Profile; values: Params; set: (p: Params) => void }) {
+  const groups = new Map<string, [string, Parameter][]>();
+  for (const [key, field] of Object.entries(profile.parameters)) {
+    if (!groups.has(field.group)) groups.set(field.group, []);
+    groups.get(field.group)!.push([key, field]);
+  }
+  return <div className="parameter-groups">{Array.from(groups, ([group, fields]) => <fieldset key={group}>
+    <legend>{group}</legend><div className="form-grid">{fields.map(([key, f]) => {
+      const value = values[key] ?? "";
+      const placeholder = profile.defaults[key] ?? f.default;
+      const change = (text: string) => {
+        const next = { ...values };
+        if (text === "") delete next[key];
+        else if (f.type === "enum") next[key] = text;
+        else if (f.type === "boolean") next[key] = text === "true";
+        else next[key] = Number(text);
+        set(next);
+      };
+      return <Field key={key} label={f.label}>
+        {["enum", "boolean"].includes(f.type) ? <select value={String(value)} onChange={e => change(e.target.value)}>
+          <option value="">默认{placeholder != null ? ` · ${placeholder}` : ""}</option>
+          {f.type === "boolean" ? <><option value="true">启用</option><option value="false">关闭</option></>
+            : f.options?.map(item => <option key={item}>{item}</option>)}
+        </select> : <input type="number" min={f.min} max={f.max} step={f.step ?? "any"} value={String(value)}
+          placeholder={placeholder != null ? String(placeholder) : "默认"} onChange={e => change(e.target.value)} />}
+        {f.description && <small>{f.description}</small>}
+      </Field>;
+    })}</div></fieldset>)}</div>;
+}

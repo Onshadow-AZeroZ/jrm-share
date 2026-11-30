@@ -1,0 +1,20 @@
+FROM node:22-bookworm-slim AS ui
+WORKDIR /web
+COPY web/package*.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/tsconfig.json web/index.html ./
+COPY web/src/ src/
+RUN npm run build
+
+FROM python:3.13-slim-trixie
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 JRM_WORK=/work JRM_WEB=/app/web/dist
+RUN groupadd -g 10001 jrm && useradd --no-log-init -u 10001 -g 10001 -m jrm \
+    && mkdir /work && chown 10001:10001 /work && chmod 0700 /work
+WORKDIR /app
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+COPY jrmshare/ jrmshare/
+COPY --from=ui /web/dist/ web/dist/
+USER 10001:10001
+EXPOSE 8080
+CMD ["python","-m","uvicorn","jrmshare.server:app","--host","0.0.0.0","--port","8080","--proxy-headers","--forwarded-allow-ips=*","--no-access-log"]

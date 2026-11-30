@@ -1,0 +1,7 @@
+services:
+  worker:
+    networks:
+      database: {}
+      egress: {}
+networks:
+  egress: {}

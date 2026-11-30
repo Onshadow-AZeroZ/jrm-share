@@ -1,0 +1,48 @@
+name: JRM Share checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  software:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+      - run: npm --prefix web ci --no-audit --no-fund
+      - run: npm --prefix web run build
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p 'test_*.py' -v
+      - run: docker compose -f deploy/client/compose.yaml config --quiet
+      - run: docker compose -f deploy/server/compose.yaml config --quiet
+      - run: docker compose -f deploy/client/compose.yaml build
+      - run: docker compose -f deploy/server/compose.yaml build server worker
+      - run: scripts/test-software.sh
+      - uses: aquasecurity/trivy-action@0.35.0
+        with:
+          image-ref: jrm-share-server:1.0.0
+          format: table
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+  client-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t jrm-share-client:arm64 -f client/Dockerfile .
+      - run: |
+          docker run -d --rm --name jrm-arm64 -p 127.0.0.1:9080:8080 jrm-share-client:arm64
+          trap 'docker stop jrm-arm64' EXIT
+          curl --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:9080/health
+          docker exec jrm-arm64 ffprobe -version

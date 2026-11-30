@@ -1,0 +1,36 @@
+# 管理员部署指南
+
+## 服务器
+
+1. 在服务器安装 Docker 和 Compose，并为 Docker 配置 NVIDIA Container Toolkit。用宿主机驱动和 CUDA 兼容表核对实际 Jasna 安装包。准备 Jasna v0.12.3 可执行文件、模型和已授权配置。参考 [Jasna 云端部署](https://github.com/Kruk2/jasna/blob/v0.12.3/docs/en/cloud.md) 和 [CLI 文档](https://github.com/Kruk2/jasna/blob/v0.12.3/docs/en/cli.md)。
+2. 设置域名的 A 或 AAAA 记录指向宿主机。公网需能访问 TCP 80 和 443 以便 Caddy 完成重定向和证书验证。在 `deploy/server/.env` 填写 `JRM_DOMAIN`、`JRM_JASNA_DIR`、`JRM_JASNA_CONFIG` 和可选的 `JRM_GPU_DEVICE`。删除错误的 AAAA 记录或正确配置 IPv6。
+3. Worker 的 UID/GID 是 10001。允许它读取并遍历 Jasna 程序、模型及所需激活文件目录。优先用宿主机 ACL 赋予最小权限，保持程序目录和激活目录的只读挂载。若实际安装需要向模型缓存写入，单独挂载仅限 Worker 的必要目录。必要时用 `JRM_WORKER_BASE` 指定兼容的带 Python 3.13、APT 和相应运行库的 Debian Trixie 基础镜像。默认 Worker 镜像提供 Python、FFmpeg 和运行库，GPU 驱动库由 NVIDIA 容器运行时注入。
+4. 按 README 生成数据库密码、启动 Compose 并创建管理员。三个数据库角色分别用于 PostgreSQL 初始化、应用和 Worker。配置文件的业务项仅在初始化时导入，后续通过 Web 修改和导出。域名、端口、Jasna 程序路径、挂载及设备映射需要重建受影响容器。
+5. 在「Jasna 环境」执行环境检测。CUDA 数值来自 NVIDIA 驱动，模型及实际 NVENC 编码需要用视频实跑验证。Jasna 若合法授权流程确需出站网络，按环境设置防火墙允许必要目的地，并在命令中叠加 `-f deploy/server/compose.egress.yaml`。做法应匹配已授权的部署方式。
+6. Admin 后台支持通过 `JRM_ADMIN_CIDRS` 限制公网访问网段，填写用空格分隔的 IPv4/IPv6 CIDR，再重建网关。Admin HTTPS 会话需要浏览器信任证书。已有网关可终止 TLS，再通过 Docker 私网反代 `server:8080`，保持原 Host、确认可信转发链并独立限制 `/admin` 与 `/api/v1/admin`。使用现有证书时可替换 Caddyfile，配置 `tls /证书路径 /密钥路径`，仅给 Gateway 只读挂载。
+
+## 日常管理
+
+- 在「用户管理」创建受邀账户，按需要设置有效期、处理功能、模型和资源配额。签发的令牌只显示一次，应通过可信通道交付对应用户。
+- 在「存储管理」检测孤立目录、重试清理失败，并可填写原因后主动删除未接收成果。默认单工作区串行调度。增加工作区数可流水上传，GPU 执行仍为一。磁盘阈值与空间预估倍数同时应用。
+- 每日配额采用 UTC。GPU 用时按运行时间累计，排队时间不计费。GPU 开始前检查剩余配额，执行时间到限时终止。上传流量以服务器持久化的字节计。下载流量以网关调用链交付的字节计，客户端断开时最后一个分块可能已记账。
+- 账户级流量和总 GPU 配额可以在管理页面调整。普通用户可以下载自身成果并查看自身状态。启用维护时可停止接收任务，选择完成现有任务或取消未完成任务。
+- 审计日志按设定保留天数清理。成本统计使用管理员填写的估算费率。
+
+## 构建与发布
+
+```bash
+JRM_VERSION=1.0.0 ./scripts/images.sh build all
+JRM_CLIENT_PLATFORMS=linux/arm64 JRM_IMAGE_PREFIX=validation/ ./scripts/images.sh build client
+```
+
+推送时先登录指定的 ACR。用户名及密码可通过 Actions Secrets 或 Docker 凭据助手提供，避免在命令行中写入明文密码。
+
+```bash
+ACR_REGISTRY=registry.example.com ACR_NAMESPACE=namespace JRM_VERSION=1.0.0 \
+  ./scripts/images.sh publish all
+```
+
+`publish` 默认推送客户端 amd64 和 arm64，Server 和 Worker 推送 amd64。稳定版本同时输出主次版本标签，设置 `JRM_PUBLISH_LATEST=1` 才更新 latest。脚本输出镜像摘要。GitHub Actions 支持手动构建与发布，`v1.0.0` 形态的 tag 触发发布。设置 `ACR_REGISTRY`、`ACR_NAMESPACE`、`ACR_USERNAME` 和 `ACR_PASSWORD` 四个 Secrets。镜像地址和版本写入 Compose 的 `JRM_*_IMAGE` 环境变量。
+
+发布后先备份，再执行 `docker compose pull` 与 `docker compose up -d`。更新 Server 和 Worker 时使用同一版本。私有客户端镜像可单独分发仅有拉取权限的凭据。
