@@ -41,8 +41,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t jrm-share-client:arm64 -f client/Dockerfile .
-      - run: |
-          docker run -d --rm --name jrm-arm64 -p 127.0.0.1:9080:8080 jrm-share-client:arm64
-          trap 'docker stop jrm-arm64' EXIT
-          curl --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:9080/health
+      - name: Start ARM64 client and verify health
+        run: |
+          docker run -d --name jrm-arm64 -p 127.0.0.1:9080:8080 jrm-share-client:arm64
+          trap 'docker rm -f jrm-arm64 >/dev/null' EXIT
+          if ! curl --noproxy '*' --fail --silent --show-error --max-time 3 \
+            --retry 35 --retry-all-errors --retry-delay 1 http://127.0.0.1:9080/health; then
+            docker logs jrm-arm64
+            exit 1
+          fi
           docker exec jrm-arm64 ffprobe -version

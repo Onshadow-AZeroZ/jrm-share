@@ -2,7 +2,7 @@
 
 ## 软件验收
 
-本地在 Linux AMD64 上构建 `jrm-share-client:1.0.0`、`jrm-share-server:1.0.0` 和 `jrm-share-worker:1.0.0`。前端执行 TypeScript 检查和 Vite 生产构建。Compose 配置和 Caddy 配置可解析。Python 与 npm 依赖审计在运行时均未报告已知漏洞。
+本地在 Linux AMD64 上构建 `jrm-share-client:1.0.0`、`jrm-share-server:1.0.0` 和 `jrm-share-worker:1.0.0`。前端执行 TypeScript 检查和 Vite 生产构建。Chromium 冒烟测试通过真实客户端验证登录、媒体选择、创建批次表单和页面导航。Compose 配置和 Caddy 配置可解析。Python 与 npm 依赖审计在运行时均未报告已知漏洞。
 
 ```bash
 python3 -m pip install -r requirements.txt
