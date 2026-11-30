@@ -1,32 +1,52 @@
 # JRM Share
 
-JRM Share（Jasna Remote Manager Share）把本地视频管理和远程单 GPU 计算分开。管理员签发受邀令牌，用户通过本地 Docker 客户端选择视频、配置处理参数、断点传输、验收和保存成果。服务器在收到已校验的接收确认后清理工作区。
+JRM Share（Jasna Remote Manager Share）把本地视频管理和远程单 GPU 计算分开。管理员签发受邀令牌，用户从本地客户端选取视频、配置处理参数、验收并保存成果。
 
-## 首次部署
+## 用阿里云镜像首次部署
 
-服务端需要 Linux AMD64、Docker Compose v2、NVIDIA Container Toolkit、与驱动兼容的 Jasna v0.12.3 安装和模型。Jasna 安装、升级与激活由服务器所有者完成。
+客户端从 `registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share` 拉取。Server 和 Worker 共用 `registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server`，通过标签区分。每台主机可以直接从镜像导出对应的 Compose 文件。私有仓库需先登录 ACR。
 
-```bash
-cp deploy/server/.env.example deploy/server/.env
-# 编辑 deploy/server/.env 中的域名、Jasna 目录和 GPU 映射。
-./scripts/server-secrets.sh
-docker compose -f deploy/server/compose.yaml up -d --build
-docker compose -f deploy/server/compose.yaml exec server python -m jrmshare.manage server init-account admin
-docker compose -f deploy/server/compose.yaml exec worker python -m jrmshare.worker --check
-```
+### GPU 服务端
 
-打开 `https://配置的域名/admin/`，登录并创建受邀用户与访问令牌。
+准备 Linux AMD64、Docker Compose 2.23.1 或更新版本、NVIDIA Container Toolkit，以及已激活的 Jasna v0.12.3 和模型。将域名指向该主机并开放 TCP 80/443。将以下三个值改成实际域名及路径。
 
 ```bash
-cp deploy/client/.env.example deploy/client/.env
-# 在 deploy/client/.env 中设置宿主机视频目录。
-docker compose -f deploy/client/compose.yaml up -d --build
-docker compose -f deploy/client/compose.yaml exec client python -m jrmshare.manage client init-account local
+mkdir -p jrm-share-server && cd jrm-share-server
+docker login registry.cn-hangzhou.aliyuncs.com
+image=registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:server-1.1.0
+docker run --rm --network none --entrypoint cat "$image" /app/compose.yaml > compose.yaml
+cat > .env <<'ENV'
+JRM_DOMAIN=gpu.example.com
+JRM_JASNA_DIR=/srv/jasna
+JRM_JASNA_CONFIG=/srv/jasna-config
+ENV
+docker compose pull
+docker compose up -d --wait --wait-timeout 300
+docker compose exec server python -m jrmshare.manage server init-account admin
 ```
 
-打开 [本地客户端](http://127.0.0.1:9080)。在「设置」添加挂载的媒体目录，在「服务器」填入 HTTPS 地址和令牌并测试，然后从「文件」创建处理批次。
+首次启动自动生成数据库凭据。管理员初始化后打开 `https://你的域名/admin/`，可查看总览、配置主机监控、检测 Jasna 环境、管理用户权限及签发或吊销用户访问令牌。任务的参数快照由用户提交后固定。保留数据库、凭据和 Caddy 数据卷。
 
-- [管理员部署与更新](docs/admin.md)
+### 客户端
+
+替换 `/srv/videos` 为已存在的宿主机视频目录。Docker Desktop 可填写类似 `C:/Users/你的名字/Videos` 的路径。
+
+```bash
+mkdir -p jrm-share-client && cd jrm-share-client
+docker login registry.cn-hangzhou.aliyuncs.com
+image=registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share:1.1.0
+docker run --rm --network none --entrypoint cat "$image" /app/compose.yaml > compose.yaml
+printf '%s\n' 'JRM_MEDIA_DIR=/srv/videos' > .env
+docker compose pull
+docker compose up -d --wait
+docker compose exec client python -m jrmshare.manage client init-account local
+```
+
+打开 `http://127.0.0.1:9080`。在「设置」添加挂载目录 `videos`，再到「服务器」填入 HTTPS 地址及管理员签发的令牌。
+
+## 文档
+
+- [管理员部署、本地构建与更新](docs/admin.md)
 - [客户端使用](docs/client.md)
 - [安全边界及实现说明](docs/security.md)
 - [故障排查和备份恢复](docs/operations.md)

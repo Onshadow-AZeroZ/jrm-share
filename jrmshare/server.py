@@ -51,19 +51,10 @@ def initialize():
 
 
 def maintain(stop):
-    previous_time, previous_net = time.monotonic(), psutil.net_io_counters()
-    psutil.cpu_percent(interval=None)
+    previous_time, previous_net = 0.0, None
     while not stop.is_set():
         try:
             now = time.time()
-            moment = time.monotonic()
-            network = psutil.net_io_counters()
-            period = max(0.001, moment - previous_time)
-            memory = psutil.virtual_memory()
-            SYSTEM.update(cpu=psutil.cpu_percent(interval=None), used=memory.used, memory=memory.total,
-                          down=max(0, (network.bytes_recv - previous_net.bytes_recv) / period),
-                          up=max(0, (network.bytes_sent - previous_net.bytes_sent) / period))
-            previous_net, previous_time = network, moment
             with postgres() as db:
                 lock(db)
                 cfg = settings(db)
@@ -75,6 +66,19 @@ def maintain(stop):
                            WHERE state='RESULT_READY' AND result_size IS NULL""", (now, now))
                 grant(db, cfg, now)
                 db.execute("DELETE FROM audit WHERE occurred<%s", (now - cfg["audit_days"] * 86400,))
+            if not cfg["monitoring_enabled"]:
+                SYSTEM.clear()
+                previous_time, previous_net = 0.0, None
+            elif (moment := time.monotonic()) - previous_time >= cfg["monitoring_interval"]:
+                network = psutil.net_io_counters()
+                period = moment - previous_time
+                memory = psutil.virtual_memory()
+                SYSTEM.update(cpu=psutil.cpu_percent(interval=None), used=memory.used, memory=memory.total,
+                              down=max(0, (network.bytes_recv - previous_net.bytes_recv) / period)
+                              if network and previous_net else None,
+                              up=max(0, (network.bytes_sent - previous_net.bytes_sent) / period)
+                              if network and previous_net else None)
+                previous_net, previous_time = network, moment
             with postgres() as db:
                 rows = db.execute("""SELECT id,state FROM jobs WHERE ((state=ANY(%s) AND lease<%s)
                                   OR (state=ANY(%s) AND NOT cleaned))
@@ -590,7 +594,7 @@ def overview(request: Request):
         cfg = settings(db)
         return {"storage": allocation(db), "worker": worker_status(db), "states": counts,
                 "active": view(active) if active else None, "recent": recent, "settings": cfg,
-                "capability": current_profile(db, cfg), "system": dict(SYSTEM)}
+                "capability": current_profile(db, cfg), "system": dict(SYSTEM) if cfg["monitoring_enabled"] else {}}
 
 
 @app.get(ADMIN + "/users")

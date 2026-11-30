@@ -1,0 +1,4 @@
+services:
+  worker:
+    volumes:
+      - worker_credentials:/run/jrm-db:ro

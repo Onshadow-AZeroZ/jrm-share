@@ -19,6 +19,9 @@ RUN python -m pip install --no-cache-dir -r requirements.txt \
     && python -c 'import ensurepip,pathlib,shutil; shutil.rmtree(pathlib.Path(ensurepip.__file__).parent / "_bundled", ignore_errors=True)'
 COPY jrmshare/ jrmshare/
 COPY --from=ui /web/dist/ web/dist/
+ARG JRM_RELEASE_VERSION=1.1.0
+COPY deploy/client/acr.compose.yaml compose.yaml
+RUN sed -i "s/:1\.1\.0}/:${JRM_RELEASE_VERSION}}/g" compose.yaml
 USER 10001:10001
 EXPOSE 8080
 CMD ["python","-m","uvicorn","jrmshare.client:app","--host","0.0.0.0","--port","8080","--no-access-log"]

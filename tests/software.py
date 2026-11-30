@@ -56,7 +56,11 @@ def main():
         wait(lambda: client.get("session").status_code in (200, 401))
         login(admin, "admin")
         login(client, "local")
-        checked(admin.put("settings", json=checked(admin.get("settings"))), 200)
+        cfg = checked(admin.get("settings"))
+        updated = checked(admin.put("settings", json=dict(cfg, monitoring_enabled=False, monitoring_interval=10)), 200)
+        assert updated["monitoring_interval"] == 10
+        assert checked(admin.get("overview"))["system"] == {}
+        checked(admin.put("settings", json=cfg), 200)
         user_a = checked(admin.post("users", json={"name": "alpha", "quotas": {"input_bytes": 10**6}}))
         user_b = checked(admin.post("users", json={"name": "bravo"}))
         a_token = checked(admin.post(f"users/{user_a['id']}/tokens", json={"name": "a"}))

@@ -49,6 +49,8 @@ class Config(Input):
     result_ttl: int = Field(24 * 3600, ge=60, le=30 * 86400)
     queued_ttl: int = Field(14 * 86400, ge=60, le=365 * 86400)
     execution_timeout: int = Field(12 * 3600, ge=10, le=48 * 3600)
+    monitoring_enabled: bool = True
+    monitoring_interval: int = Field(5, ge=2, le=120)
     audit_days: int = Field(90, ge=1, le=3650)
     gpu_hour_price: float = Field(0, ge=0, le=10**9)
     network_gib_price: float = Field(0, ge=0, le=10**9)

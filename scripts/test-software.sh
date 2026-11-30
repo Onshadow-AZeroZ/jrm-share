@@ -5,7 +5,13 @@ export JRM_TEST_VERSION=${JRM_TEST_VERSION:-1.0.0}
 export JRM_SERVER_IMAGE="jrm-share-server:$JRM_TEST_VERSION"
 export JRM_WORKER_IMAGE="jrm-share-worker:$JRM_TEST_VERSION"
 export JRM_SECRETS_DIR="$(mktemp -d)"
-compose=(docker compose -p "jrm-share-software-$$" -f deploy/server/compose.yaml -f tests/compose.software.yaml)
+compose=(docker compose -p "jrm-share-software-$$")
+if [[ ${JRM_TEST_STANDALONE:-0} == 1 ]]; then
+  export JRM_DOMAIN=gateway JRM_JASNA_DIR=/fixture/jasna JRM_JASNA_CONFIG=/fixture/config
+  compose+=(-f deploy/server/acr.compose.yaml -f tests/compose.software.yaml -f tests/compose.acr.yaml)
+else
+  compose+=(-f deploy/server/compose.yaml -f tests/compose.software.yaml)
+fi
 cleanup() {
   code=$?
   trap - EXIT
@@ -15,7 +21,7 @@ cleanup() {
   exit "$code"
 }
 trap cleanup EXIT
-./scripts/server-secrets.sh
+if [[ ${JRM_TEST_STANDALONE:-0} != 1 ]]; then ./scripts/server-secrets.sh; fi
 "${compose[@]}" up -d --no-build --wait postgres server gateway worker
 # Initialize the test media volume as the image user. Production uses a media bind mount.
 "${compose[@]}" run --rm --no-deps -u 0 client chown 10001:10001 /media/videos
@@ -48,6 +54,9 @@ if [[ ${JRM_TEST_RESTART:-1} == 1 ]]; then
     exit 1
   ) &
   restart_tracker=$!
+fi
+if [[ ${JRM_TEST_STANDALONE:-0} == 1 ]]; then
+  "${compose[@]}" run --rm --no-deps bootstrap
 fi
 "${compose[@]}" exec -T -e PYTHONPATH=/app -e "JRM_TEST_RESTART=${JRM_TEST_RESTART:-1}" client python /tests/software.py
 if [[ -n $restart_tracker ]]; then

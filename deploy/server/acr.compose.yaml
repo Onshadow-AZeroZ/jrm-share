@@ -1,0 +1,166 @@
+name: jrm-share-server-acr
+services:
+  bootstrap:
+    image: ${JRM_SERVER_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:server-1.1.0}
+    command: ["python", "-m", "jrmshare.bootstrap"]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - database_credentials:/bootstrap/database
+      - server_credentials:/bootstrap/server
+      - worker_credentials:/bootstrap/worker
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: jrm
+      POSTGRES_USER: jrm_bootstrap
+      POSTGRES_PASSWORD_FILE: /run/jrm-db/postgres_password
+    depends_on:
+      bootstrap: { condition: service_completed_successfully }
+    configs:
+      - source: postgres_init
+        target: /docker-entrypoint-initdb.d/01-jrm.sh
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - database_credentials:/run/jrm-db:ro
+    networks: [database]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U jrm_bootstrap -d jrm"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  server:
+    image: ${JRM_SERVER_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:server-1.1.0}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    pids_limit: 128
+    mem_limit: 2g
+    environment:
+      JRM_DATABASE_FILE: /run/jrm-db/dsn
+    volumes:
+      - work:/work
+      - server_credentials:/run/jrm-db:ro
+    networks: [database, gatewaylink]
+    depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=2)"]
+      interval: 8s
+      timeout: 4s
+      retries: 15
+  worker:
+    image: ${JRM_WORKER_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:worker-1.1.0}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=256m,mode=1777", "/home/jrm:size=256m,mode=0700,uid=10001,gid=10001"]
+    pids_limit: 512
+    shm_size: ${JRM_WORKER_SHM:-1gb}
+    stop_grace_period: 25s
+    environment:
+      JRM_WORKER_DATABASE_FILE: /run/jrm-db/dsn
+      JRM_JASNA_BIN: ${JRM_JASNA_BIN:-/opt/jasna/jasna}
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
+    volumes:
+      - work:/work
+      - worker_credentials:/run/jrm-db:ro
+      - type: bind
+        source: ${JRM_JASNA_DIR:?Set JRM_JASNA_DIR to the installed Jasna directory}
+        target: /opt/jasna
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${JRM_JASNA_CONFIG:?Set JRM_JASNA_CONFIG to the Jasna configuration directory}
+        target: /run/jasna-config
+        read_only: true
+        bind: { create_host_path: false }
+    networks: [database]
+    depends_on:
+      server: { condition: service_healthy }
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${JRM_GPU_DEVICE:-0}"]
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import pathlib,time; assert time.time()-float(pathlib.Path('/tmp/jrm-worker-health').read_text()) < 45"]
+      interval: 15s
+      timeout: 4s
+      retries: 8
+      start_period: 150s
+  gateway:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "${JRM_HTTPS_BIND:-0.0.0.0}:80:80"
+      - "${JRM_HTTPS_BIND:-0.0.0.0}:443:443"
+    environment:
+      JRM_DOMAIN: ${JRM_DOMAIN:?Set JRM_DOMAIN to the HTTPS hostname}
+      JRM_TLS_DIRECTIVE: ${JRM_TLS_DIRECTIVE:-}
+      JRM_ADMIN_CIDRS: ${JRM_ADMIN_CIDRS:-0.0.0.0/0 ::/0}
+    configs:
+      - source: caddy_config
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - caddydata:/data
+      - caddyconfig:/config
+    networks: [edge, gatewaylink]
+    depends_on:
+      server: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+volumes:
+  database_credentials:
+  server_credentials:
+  worker_credentials:
+  pgdata:
+  work:
+  caddydata:
+  caddyconfig:
+networks:
+  edge:
+  gatewaylink: { internal: true }
+  database: { internal: true }
+configs:
+  postgres_init:
+    content: |
+      #!/bin/sh
+      set -eu
+      psql -v ON_ERROR_STOP=1 --username "$$POSTGRES_USER" --dbname "$$POSTGRES_DB" <<'SQL'
+      \set app_password `cat /run/jrm-db/server_password`
+      \set worker_password `cat /run/jrm-db/worker_password`
+      CREATE ROLE jrm_server LOGIN PASSWORD :'app_password';
+      CREATE ROLE jrm_worker LOGIN PASSWORD :'worker_password';
+      REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+      GRANT USAGE, CREATE ON SCHEMA public TO jrm_server;
+      GRANT USAGE ON SCHEMA public TO jrm_worker;
+      SQL
+  caddy_config:
+    content: |
+      {$$JRM_DOMAIN:localhost} {
+          {$$JRM_TLS_DIRECTIVE}
+          @restricted {
+              path /admin /admin/* /api/v1/admin /api/v1/admin/*
+              not remote_ip {$$JRM_ADMIN_CIDRS:0.0.0.0/0 ::/0}
+          }
+          respond @restricted 403
+          request_body {
+              max_size 4194304
+          }
+          header Strict-Transport-Security "max-age=31536000"
+          reverse_proxy server:8080 {
+              flush_interval -1
+          }
+      }

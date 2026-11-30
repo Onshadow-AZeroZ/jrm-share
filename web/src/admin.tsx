@@ -371,6 +371,7 @@ const settingsLabels: Record<string, [string, string?]> = {
   queue_limit: ["全局排队容量"], max_input: ["单视频上限（字节）"], upload_lease: ["上传活动租约（秒）"],
   result_ttl: ["成果保留（秒）"], queued_ttl: ["待上传任务保留（秒）"],
   execution_timeout: ["单次 GPU 最长执行（秒）"], audit_days: ["审计记录保留（天）"],
+  monitoring_interval: ["主机指标采样间隔（秒）", "用于总览中的 CPU、内存和网络指标，范围 2–120 秒。"],
   gpu_hour_price: ["每 GPU 小时估算价格"], network_gib_price: ["每 GiB 流量估算价格"],
 };
 function ConfigForm({ config, onUpdate }: { config: any; onUpdate: () => Promise<unknown> }) {
@@ -395,6 +396,8 @@ function ConfigForm({ config, onUpdate }: { config: any; onUpdate: () => Promise
         onChange={e => setState({...state, maintenance:e.target.checked})}/>启用维护模式</label>
       <label className="check"><input type="checkbox" checked={state.drain}
         onChange={e => setState({...state, drain:e.target.checked})}/>维护期完成已经接收的任务</label>
+      <label className="check"><input type="checkbox" checked={state.monitoring_enabled}
+        onChange={e => setState({...state, monitoring_enabled:e.target.checked})}/>采集主机运行指标</label>
       <label className="check"><input type="checkbox" checked={state.paused}
         onChange={e => setState({...state, paused:e.target.checked})}/>暂停资源预约和 GPU 领取</label>
     </div>

@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-build}
 component=${2:-all}
-version=${JRM_VERSION:-1.0.0}
+version=${JRM_VERSION:-1.1.0}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || { echo "无效的镜像版本" >&2; exit 2; }
 case "$component" in
   all) targets=(client server worker) ;;
@@ -28,17 +28,28 @@ for item in "${targets[@]}"; do
     else platforms=${JRM_CLIENT_PLATFORMS:-linux/amd64}; fi
   else platforms=linux/amd64; fi
   image="${namespace}jrm-share-${item}"
-  args=(--platform "$platforms" -f "$item/Dockerfile" -t "$image:$version" "$output" --metadata-file "$metadata/$item.json")
+  tag_prefix=
+  if [[ $mode == publish ]]; then
+    if [[ $item == client ]]; then
+      image="${namespace}${ACR_CLIENT_REPOSITORY:-jrm-share}"
+    else
+      image="${namespace}${ACR_SERVER_REPOSITORY:-jrm-share-server}"
+      tag_prefix="$item-"
+    fi
+  fi
+  args=(--platform "$platforms" -f "$item/Dockerfile" -t "$image:$tag_prefix$version" "$output" --metadata-file "$metadata/$item.json")
+  if [[ $mode == publish ]]; then args+=(--provenance=false); fi
+  if [[ $item != worker ]]; then args+=(--build-arg "JRM_RELEASE_VERSION=$version"); fi
   if [[ $item == worker && -n ${JRM_WORKER_BASE:-} ]]; then args+=(--build-arg "WORKER_BASE=$JRM_WORKER_BASE"); fi
   for key in HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY; do
     if [[ -n ${!key:-} ]]; then args+=(--build-arg "$key"); fi
   done
   if [[ $mode == publish && $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    args+=(-t "$image:${version%.*}")
-    if [[ ${JRM_PUBLISH_LATEST:-0} == 1 ]]; then args+=(-t "$image:latest"); fi
+    args+=(-t "$image:$tag_prefix${version%.*}")
+    if [[ ${JRM_PUBLISH_LATEST:-0} == 1 ]]; then args+=(-t "${image}:${tag_prefix}latest"); fi
   fi
   if [[ -n ${JRM_CACHE_FROM:-} ]]; then args+=(--cache-from "${JRM_CACHE_FROM},scope=jrm-$item"); fi
   if [[ -n ${JRM_CACHE_TO:-} ]]; then args+=(--cache-to "${JRM_CACHE_TO},scope=jrm-$item"); fi
   docker buildx build "${args[@]}" .
-  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sys.argv[2],d.get("containerimage.digest","已载入本地镜像"))' "$metadata/$item.json" "$image:$version"
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sys.argv[2],d.get("containerimage.digest","已载入本地镜像"))' "$metadata/$item.json" "$image:$tag_prefix$version"
 done

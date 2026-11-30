@@ -1675,6 +1675,18 @@
             "title": "Execution Timeout",
             "default": 43200
           },
+          "monitoring_enabled": {
+            "type": "boolean",
+            "title": "Monitoring Enabled",
+            "default": true
+          },
+          "monitoring_interval": {
+            "type": "integer",
+            "maximum": 120.0,
+            "minimum": 2.0,
+            "title": "Monitoring Interval",
+            "default": 5
+          },
           "audit_days": {
             "type": "integer",
             "maximum": 3650.0,

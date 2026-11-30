@@ -28,7 +28,7 @@ jobs:
       - run: docker compose -f deploy/server/compose.yaml config --quiet
       - run: docker compose -f deploy/client/compose.yaml build
       - run: docker compose -f deploy/server/compose.yaml build server worker
-      - run: scripts/test-software.sh
+      - run: JRM_TEST_STANDALONE=1 scripts/test-software.sh
       - uses: aquasecurity/trivy-action@0.35.0
         with:
           image-ref: jrm-share-server:1.0.0

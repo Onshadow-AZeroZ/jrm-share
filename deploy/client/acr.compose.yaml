@@ -1,0 +1,34 @@
+name: jrm-share-client
+services:
+  client:
+    image: ${JRM_CLIENT_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share:1.1.0}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 192
+    mem_limit: 3g
+    tmpfs: ["/tmp:size=128m,mode=1777"]
+    environment:
+      JRM_CLIENT_HOSTS: ${JRM_CLIENT_HOSTS:-localhost,127.0.0.1}
+      JRM_CLIENT_TLS: ${JRM_CLIENT_TLS:-0}
+      HTTP_PROXY: ${JRM_HTTP_PROXY:-}
+      HTTPS_PROXY: ${JRM_HTTPS_PROXY:-}
+      ALL_PROXY: ${JRM_ALL_PROXY:-}
+      NO_PROXY: ${JRM_NO_PROXY:-localhost,127.0.0.1}
+    ports:
+      - "${JRM_CLIENT_BIND:-127.0.0.1}:${JRM_CLIENT_PORT:-9080}:8080"
+    volumes:
+      - data:/data
+      - type: bind
+        source: ${JRM_MEDIA_DIR:?Set JRM_MEDIA_DIR to the host media path}
+        target: /media/videos
+        read_only: ${JRM_MEDIA_READONLY:-false}
+        bind: { create_host_path: false }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8080/health',headers={'Host':'localhost'}),timeout=2)"]
+      interval: 10s
+      timeout: 4s
+      retries: 10
+volumes:
+  data:
