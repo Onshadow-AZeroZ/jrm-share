@@ -41,7 +41,7 @@ for item in "${targets[@]}"; do
   if [[ $mode == publish ]]; then args+=(--provenance=false); fi
   if [[ $item != worker ]]; then args+=(--build-arg "JRM_RELEASE_VERSION=$version"); fi
   if [[ $item == worker && -n ${JRM_WORKER_BASE:-} ]]; then args+=(--build-arg "WORKER_BASE=$JRM_WORKER_BASE"); fi
-  for key in HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY; do
+  for key in HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy; do
     if [[ -n ${!key:-} ]]; then args+=(--build-arg "$key"); fi
   done
   if [[ $mode == publish && $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then

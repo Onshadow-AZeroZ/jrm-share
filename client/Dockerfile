@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim AS ui
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS ui
 WORKDIR /web
 COPY web/package*.json ./
 RUN npm ci --no-audit --no-fund
@@ -8,7 +8,10 @@ RUN npm run build
 
 FROM python:3.13-slim-trixie
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 JRM_DATA=/data JRM_MEDIA=/media JRM_WEB=/app/web/dist
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates libzstd1 && rm -rf /var/lib/apt/lists/* \
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o Acquire::Retries=3 update \
+    && apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg ca-certificates libzstd1 \
+    && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 jrm && useradd --no-log-init -u 10001 -g 10001 -m jrm \
     && mkdir -p /data /media && chown 10001:10001 /data && chmod 0700 /data
 WORKDIR /app
