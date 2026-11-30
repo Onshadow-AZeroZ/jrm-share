@@ -12,7 +12,7 @@ services:
       - server_credentials:/bootstrap/server
       - worker_credentials:/bootstrap/worker
   postgres:
-    image: postgres:17-alpine
+    image: ${JRM_POSTGRES_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:postgres-17-alpine}
     restart: unless-stopped
     environment:
       POSTGRES_DB: jrm
@@ -98,7 +98,7 @@ services:
       retries: 8
       start_period: 150s
   gateway:
-    image: caddy:2-alpine
+    image: ${JRM_CADDY_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:caddy-2-alpine}
     restart: unless-stopped
     ports:
       - "${JRM_HTTPS_BIND:-0.0.0.0}:80:80"

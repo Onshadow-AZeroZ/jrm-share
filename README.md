@@ -4,7 +4,7 @@ JRM Share（Jasna Remote Manager Share）把本地视频管理和远程单 GPU �
 
 ## 用阿里云镜像首次部署
 
-客户端从 `registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share` 拉取。Server 和 Worker 共用 `registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server`，通过标签区分。每台主机可以直接从镜像导出对应的 Compose 文件。私有仓库需先登录 ACR。
+客户端从 `registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share` 拉取。Server 和 Worker 共用 `registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server`，通过标签区分。每台主机可以直接从镜像导出对应的 Compose 文件。服务端依赖的官方 PostgreSQL 和 Caddy 镜像也由服务端 ACR 仓库提供。私有仓库需先登录 ACR。
 
 ### GPU 服务端
 

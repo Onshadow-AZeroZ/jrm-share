@@ -8,6 +8,7 @@ export JRM_SECRETS_DIR="$(mktemp -d)"
 compose=(docker compose -p "jrm-share-software-$$")
 if [[ ${JRM_TEST_STANDALONE:-0} == 1 ]]; then
   export JRM_DOMAIN=gateway JRM_JASNA_DIR=/fixture/jasna JRM_JASNA_CONFIG=/fixture/config
+  export JRM_POSTGRES_IMAGE=${JRM_POSTGRES_IMAGE:-postgres:17-alpine}
   compose+=(-f deploy/server/acr.compose.yaml -f tests/compose.software.yaml -f tests/compose.acr.yaml)
 else
   compose+=(-f deploy/server/compose.yaml -f tests/compose.software.yaml)

@@ -2,7 +2,7 @@
 
 ## 用 ACR 镜像部署
 
-[首次部署命令](../README.md#用阿里云镜像首次部署)适用于新安装。服务端默认项目名为 `jrm-share-server-acr`，数据库初始化和 Caddy 配置包含在 Compose 文件内。保留 Docker 的 `pgdata`、三个 `*_credentials`、`caddydata` 和 `caddyconfig` 数据卷。凭据卷由首次启动自动生成，随数据库备份一起安全保管。旧的源码部署继续使用它原来的 Compose 项目和卷。迁移时先执行数据库及数据卷备份。
+[首次部署命令](../README.md#用阿里云镜像首次部署)适用于新安装。服务端默认项目名为 `jrm-share-server-acr`，数据库初始化和 Caddy 配置包含在 Compose 文件内。保留 Docker 的 `pgdata`、三个 `*_credentials`、`caddydata` 和 `caddyconfig` 数据卷。凭据卷由首次启动自动生成，随数据库备份一起安全保管。PostgreSQL 和 Caddy 的官方 AMD64 镜像副本使用服务端仓库的 `postgres-17-alpine` 与 `caddy-2-alpine` 标签。如有自管镜像，可用 `JRM_POSTGRES_IMAGE`、`JRM_CADDY_IMAGE` 覆盖。旧的源码部署继续使用它原来的 Compose 项目和卷。迁移时先执行数据库及数据卷备份。
 
 ## 从源码构建及部署服务器
 
