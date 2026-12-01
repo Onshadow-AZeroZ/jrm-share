@@ -8,15 +8,17 @@ JRM Share（Jasna Remote Manager Share）把本地视频管理和远程单 GPU �
 
 ### GPU 服务端
 
-准备 Linux AMD64、Docker Compose 2.23.1 或更新版本、NVIDIA Container Toolkit，以及已激活的 Jasna v0.12.3 和模型。将域名指向该主机并开放 TCP 80/443。将以下三个值改成实际域名及路径。
+准备 Linux AMD64、Docker Compose 2.23.1 或更新版本、NVIDIA Container Toolkit，以及已激活的 Jasna v0.12.3 和模型。首次部署时填写对外访问的 IP 或域名、HTTPS 端口和两个 Jasna 路径，并放行所选 TCP 端口。以下以 IP 直连和宿主机端口 8443 为例。
 
 ```bash
 mkdir -p jrm-share-server && cd jrm-share-server
 docker login registry.cn-hangzhou.aliyuncs.com
-image=registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:server-1.1.0
+image=registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:server-1.1.1
 docker run --rm --network none --entrypoint cat "$image" /app/compose.yaml > compose.yaml
 cat > .env <<'ENV'
-JRM_DOMAIN=gpu.example.com
+JRM_DOMAIN=192.168.1.50
+JRM_HTTPS_PORT=8443
+JRM_TLS_DIRECTIVE="tls internal"
 JRM_JASNA_DIR=/srv/jasna
 JRM_JASNA_CONFIG=/srv/jasna-config
 ENV
@@ -25,7 +27,7 @@ docker compose up -d --wait --wait-timeout 300
 docker compose exec server python -m jrmshare.manage server init-account admin
 ```
 
-首次启动自动生成数据库凭据。管理员初始化后打开 `https://你的域名/admin/`，可查看总览、配置主机监控、检测 Jasna 环境、管理用户权限及签发或吊销用户访问令牌。任务的参数快照由用户提交后固定。保留数据库、凭据和 Caddy 数据卷。
+首次启动自动生成数据库凭据。客户端信任 Caddy 根证书后，管理员打开 `https://192.168.1.50:8443/admin/`，可查看总览、配置主机监控、检测 Jasna 环境、管理用户权限及签发或吊销用户访问令牌。任务的参数快照由用户提交后固定。保留数据库、凭据和 Caddy 数据卷。IP 证书信任与端口说明见 [管理员部署指南](docs/admin.md#ip-直连与-https-端口)。
 
 ### 客户端
 

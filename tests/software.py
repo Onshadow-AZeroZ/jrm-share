@@ -2,6 +2,7 @@
 import concurrent.futures
 import hashlib
 import os
+import socket
 import ssl
 import subprocess
 import time
@@ -45,6 +46,11 @@ def login(client, username):
 
 
 def main():
+    no_sni = ssl.create_default_context(cafile=str(CA))
+    no_sni.check_hostname = False
+    with socket.create_connection(("gateway", 443), timeout=5) as conn, no_sni.wrap_socket(conn) as tls:
+        assert ("DNS", "gateway") in tls.getpeercert()["subjectAltName"]
+    print("PASS: TLS certificate selection without SNI", flush=True)
     ff = MEDIA / "clip.mp4"
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
                     "-i", "testsrc=size=160x90:rate=12:duration=1.4", "-threads", "1",

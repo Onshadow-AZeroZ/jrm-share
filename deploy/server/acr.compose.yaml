@@ -1,7 +1,7 @@
 name: jrm-share-server-acr
 services:
   bootstrap:
-    image: ${JRM_SERVER_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:server-1.1.0}
+    image: ${JRM_SERVER_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:server-1.1.1}
     command: ["python", "-m", "jrmshare.bootstrap"]
     network_mode: none
     read_only: true
@@ -33,7 +33,7 @@ services:
       timeout: 3s
       retries: 20
   server:
-    image: ${JRM_SERVER_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:server-1.1.0}
+    image: ${JRM_SERVER_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:server-1.1.1}
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -101,10 +101,9 @@ services:
     image: ${JRM_CADDY_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:caddy-2-alpine}
     restart: unless-stopped
     ports:
-      - "${JRM_HTTPS_BIND:-0.0.0.0}:80:80"
-      - "${JRM_HTTPS_BIND:-0.0.0.0}:443:443"
+      - "${JRM_HTTPS_BIND:-0.0.0.0}:${JRM_HTTPS_PORT:-443}:443"
     environment:
-      JRM_DOMAIN: ${JRM_DOMAIN:?Set JRM_DOMAIN to the HTTPS hostname}
+      JRM_DOMAIN: ${JRM_DOMAIN:?Set JRM_DOMAIN to the HTTPS hostname or IP without a port}
       JRM_TLS_DIRECTIVE: ${JRM_TLS_DIRECTIVE:-}
       JRM_ADMIN_CIDRS: ${JRM_ADMIN_CIDRS:-0.0.0.0/0 ::/0}
     configs:
@@ -149,6 +148,9 @@ configs:
       SQL
   caddy_config:
     content: |
+      {
+          default_sni {$$JRM_DOMAIN:localhost}
+      }
       {$$JRM_DOMAIN:localhost} {
           {$$JRM_TLS_DIRECTIVE}
           @restricted {

@@ -4,6 +4,18 @@
 
 [首次部署命令](../README.md#用阿里云镜像首次部署)适用于新安装。服务端默认项目名为 `jrm-share-server-acr`，数据库初始化和 Caddy 配置包含在 Compose 文件内。保留 Docker 的 `pgdata`、三个 `*_credentials`、`caddydata` 和 `caddyconfig` 数据卷。凭据卷由首次启动自动生成，随数据库备份一起安全保管。PostgreSQL 和 Caddy 的官方 AMD64 镜像副本使用服务端仓库的 `postgres-17-alpine` 与 `caddy-2-alpine` 标签。如有自管镜像，可用 `JRM_POSTGRES_IMAGE`、`JRM_CADDY_IMAGE` 覆盖。旧的源码部署继续使用它原来的 Compose 项目和卷。迁移时先执行数据库及数据卷备份。
 
+## IP 直连与 HTTPS 端口
+
+在独立部署的 `.env` 中填写 `JRM_DOMAIN`（IP 或域名，省略端口）及 `JRM_HTTPS_PORT`（默认 443）。独立部署仅发布 HTTPS 端口。Caddy 从 `JRM_DOMAIN` 自动选取无 SNI 连接使用的证书。Caddy 容器内 HTTPS 端口固定为 443。
+
+IP 直连使用 `JRM_TLS_DIRECTIVE="tls internal"`。启动后导出根证书：
+
+```bash
+docker compose exec -T gateway cat /data/caddy/pki/authorities/local/root.crt > jrm-share-root.crt
+```
+
+通过可信渠道把根证书交给访问设备。客户端在「代理与自定义 CA」粘贴其 PEM 内容，管理员浏览器使用访问设备的受信任根证书存储。访问地址为 `https://IP:端口`，管理页面加 `/admin/`。如果使用公网域名和公开证书，保持 Caddy 的公网 TLS 配置，并确保公网 443 可达以完成 TLS-ALPN 验证。
+
 ## 从源码构建及部署服务器
 
 1. 在服务器安装 Docker 和 Compose，并为 Docker 配置 NVIDIA Container Toolkit。用宿主机驱动和 CUDA 兼容表核对实际 Jasna 安装包。准备 Jasna v0.12.3 可执行文件、模型和已授权配置。参考 [Jasna 云端部署](https://github.com/Kruk2/jasna/blob/v0.12.3/docs/en/cloud.md) 和 [CLI 文档](https://github.com/Kruk2/jasna/blob/v0.12.3/docs/en/cli.md)。
@@ -44,6 +56,6 @@ ACR_REGISTRY=registry.cn-hangzhou.aliyuncs.com ACR_NAMESPACE=test_lib JRM_VERSIO
   ./scripts/images.sh publish all
 ```
 
-`publish` 默认推送客户端 amd64 和 arm64，Server 和 Worker 推送 amd64。Client 版本标签为 `jrm-share:1.1.0`。Server 与 Worker 使用 `jrm-share-server:server-1.1.0` 与 `jrm-share-server:worker-1.1.0`。稳定版本也输出主次版本标签。设置 `JRM_PUBLISH_LATEST=1` 才更新各组件的 latest 标签。脚本输出镜像摘要。GitHub Actions 支持手动构建与发布，`v1.0.0` 形态的 tag 触发发布。设置 `ACR_REGISTRY`、`ACR_NAMESPACE`、`ACR_USERNAME` 和 `ACR_PASSWORD` 四个 Secrets。镜像地址和版本写入 Compose 的 `JRM_*_IMAGE` 环境变量。
+`publish` 默认推送客户端 amd64 和 arm64，Server 和 Worker 推送 amd64。Client 版本标签为 `jrm-share:1.1.0`。当前独立部署使用 `jrm-share-server:server-1.1.1` 与 `jrm-share-server:worker-1.1.0`。仅构建或发布 Server 时，可用 `JRM_WORKER_VERSION` 指定配套 Worker 版本。稳定版本也输出主次版本标签。设置 `JRM_PUBLISH_LATEST=1` 才更新各组件的 latest 标签。脚本输出镜像摘要。GitHub Actions 支持手动构建与发布，`v1.0.0` 形态的 tag 触发发布。设置 `ACR_REGISTRY`、`ACR_NAMESPACE`、`ACR_USERNAME` 和 `ACR_PASSWORD` 四个 Secrets。镜像地址和版本写入 Compose 的 `JRM_*_IMAGE` 环境变量。
 
 发布后先备份，再执行 `docker compose pull` 与 `docker compose up -d`。更新 Server 和 Worker 时使用同一版本。私有客户端镜像可单独分发仅有拉取权限的凭据。

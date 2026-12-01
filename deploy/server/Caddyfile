@@ -1,3 +1,7 @@
+{
+	default_sni {$JRM_DOMAIN:localhost}
+}
+
 {$JRM_DOMAIN:localhost} {
 	{$JRM_TLS_DIRECTIVE}
 	@restricted {
