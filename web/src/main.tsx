@@ -4,7 +4,7 @@ import { Activity, AudioLines, ChartNoAxesCombined, ClipboardCheck, Film, HardDr
   Settings2, Shield, Users } from "lucide-react";
 import { admin, api } from "./api";
 import type { Account, Row } from "./api";
-import { Brand, Busy, Login } from "./ui";
+import { Alert, Brand, Busy, Login } from "./ui";
 import { Files, Tasks, Reviews, Connections, ClientSettings } from "./client";
 import { Overview, AdminJobs, UsersPage, Environment, Storage, Usage, AdminSettings } from "./admin";
 import "./style.css";
@@ -27,10 +27,19 @@ function App() {
     return pages.some(([key]) => key === hash) ? hash : pages[0][0];
   });
   const [account, setAccount] = useState<Account | null | undefined>(undefined);
+  const [setup, setSetup] = useState(false);
+  const [startupError, setStartupError] = useState("");
   const [copied, setCopied] = useState<Row | null>(null);
   const signOut = () => setAccount(null);
   useEffect(() => {
-    api<Account>("/session").then(setAccount).catch(() => setAccount(null));
+    api<Account>("/session").then(setAccount).catch(async () => {
+      try {
+        setSetup((await api<{ required: boolean }>("/setup")).required);
+      } catch (error) {
+        setStartupError(String(error));
+      }
+      setAccount(null);
+    });
     window.addEventListener("jrm-logout", signOut);
     return () => window.removeEventListener("jrm-logout", signOut);
   }, []);
@@ -44,7 +53,9 @@ function App() {
   }, [pages]);
   function go(key: string) { setPage(key); location.hash = key; }
   if (account === undefined) return <Busy />;
-  if (!account) return <Login done={setAccount} />;
+  if (!account) return startupError ? <div className="login-shell"><main className="login">
+    <Alert error={startupError} /><button onClick={() => location.reload()}>重试</button>
+  </main></div> : <Login setup={setup} done={value => { setSetup(false); setAccount(value); }} />;
   let content;
   if (admin) {
     const map = { overview: <Overview />, jobs: <AdminJobs />, users: <UsersPage />, environment: <Environment />,

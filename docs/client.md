@@ -4,10 +4,10 @@
 
 - **Linux**：使用 `deploy/client/.env.example`。将 `JRM_MEDIA_DIR` 指向媒体目录，给镜像 UID 10001 读权限。需要保存或替换时还要给目标目录写权限。
 - **Windows Docker Desktop**：启用 Linux 容器，将 `deploy/client/windows.env.example` 复制为同目录的 `.env`，将视频地址改为 `C:/Users/…/Videos`，并允许 Docker Desktop 挂载该路径。
-- **NAS**：使用 `deploy/client/nas.env.example`，设置 NAS 路径和文件权限。局域网浏览通过 HTTPS 反向代理，开启 `JRM_CLIENT_TLS=1`，在 `JRM_CLIENT_HOSTS` 中列出允许的完整主机名。推荐让同一台 NAS 上的代理转发到 `127.0.0.1:9080`，保持客户端端口本机绑定。
-- **多个目录**：在 Compose 的 `volumes` 中把其他视频目录分别挂载到 `/media/电影`、`/media/存档` 等独立子目录。在客户端设置页面添加每个挂载的相对路径。只读源使用只读 bind 并保持客户端根目录的可写选项关闭。另设一处可写目录用于保存输出。
+- **NAS**：按 [Container Manager 部署](../README.md#在-container-manager-部署) 创建客户端容器。填写 `JRM_ADDRESS` 即可启用镜像内置的 HTTPS。已有 Compose 反代部署可沿用 `JRM_CLIENT_TLS=1` 和 `JRM_CLIENT_HOSTS`，并在 `JRM_TRUSTED_PROXIES` 中填写实际代理来源的 IP。
+- **多个目录**：在容器设置中把其他视频目录分别挂载到 `/media/电影`、`/media/存档` 等独立子目录。在客户端设置页面添加每个挂载的相对路径。只读源使用只读 bind 并保持客户端根目录的可写选项关闭。另设一处可写目录用于保存输出。
 
-启动时按 [README](../README.md#用阿里云镜像首次部署) 初始化本地账户。本地密码由设备所有者保管。普通用户的远程令牌由服务器管理员签发，不同服务器分别设置。
+首次访问网页时用客户端日志中的初始化码创建本地账户。已有账户直接登录。本地密码由设备所有者保管。普通用户的远程令牌由服务器管理员签发，不同服务器分别设置。
 
 ## 处理文件
 

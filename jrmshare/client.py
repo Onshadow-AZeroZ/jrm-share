@@ -43,6 +43,7 @@ def initialize():
         migrate("client")
         with local() as db:
             db.execute("INSERT OR IGNORE INTO settings VALUES (1,%s)", (document(LocalConfig().model_dump()),))
+        sessions.announce_setup()
     except BaseException:
         stream.close()
         raise
@@ -79,7 +80,7 @@ secure = os.environ.get("JRM_CLIENT_TLS", "0") == "1"
 if any(host not in {"localhost", "127.0.0.1", "[::1]"} for host in hosts) and not secure:
     raise RuntimeError("LAN access requires a TLS reverse proxy and JRM_CLIENT_TLS=1")
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
-sessions = Sessions(local, "__Host-jrm-client" if secure else "jrm-client", secure)
+sessions = Sessions(local, "__Host-jrm-client" if secure else "jrm-client", secure, setup_lock="BEGIN IMMEDIATE")
 sessions.routes(app, LOCAL)
 frontend(app)
 

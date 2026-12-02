@@ -48,6 +48,7 @@ def initialize():
         value = cfg.model_dump()
         value["server_id"] = ORIGIN_ID or uuid.uuid4().hex
         db.execute("INSERT INTO config VALUES (1,%s) ON CONFLICT DO NOTHING", (jsonb(value),))
+    sessions.announce_setup()
 
 
 def maintain(stop):
@@ -120,7 +121,7 @@ async def lifespan(_):
 
 
 app = application("JRM Share Server", lifespan)
-sessions = Sessions(postgres, "__Host-jrm-admin", True, audit)
+sessions = Sessions(postgres, "__Host-jrm-admin", True, audit, "LOCK TABLE accounts IN SHARE ROW EXCLUSIVE MODE")
 sessions.routes(app, ADMIN)
 frontend(app, "/admin")
 

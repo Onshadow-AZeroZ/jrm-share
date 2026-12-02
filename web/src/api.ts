@@ -22,7 +22,7 @@ export async function api<T = any>(path: string, method = "GET", body?: unknown)
   }
   if (res.headers.get("Content-Type")?.includes("text/csv")) return await res.text() as T;
   const data = await res.json();
-  if (path === "/login" || path === "/session") csrf = data.csrf;
+  if (path === "/login" || path === "/session" || (path === "/setup" && method === "POST")) csrf = data.csrf;
   if (path === "/logout" || path === "/password") csrf = "";
   return data;
 }

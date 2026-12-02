@@ -106,22 +106,31 @@ export function Modal({ title, close, children }: { title: string; close: () => 
   </dialog>;
 }
 
-export function Login({ done }: { done: (account: Account) => void }) {
+export function Login({ done, setup }: { done: (account: Account) => void; setup: boolean }) {
   const a = useAction();
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const values = new FormData(e.currentTarget);
-    void a.act(async () => done(await api<Account>("/login", "POST", {
-      username: values.get("username"), password: values.get("password"),
-    })));
+    void a.act(async () => {
+      const password = values.get("password");
+      if (setup && password !== values.get("confirm")) throw new Error("两次输入的密码不一致");
+      done(await api<Account>(setup ? "/setup" : "/login", "POST", {
+        username: values.get("username"), password, ...(setup ? {code: values.get("code")} : {}),
+      }));
+    });
   }
   return <div className="login-shell"><main className="login"><Brand />
-    <h1>{admin ? "登录管理后台" : "登录本地工作台"}</h1>
+    <h1>{setup ? (admin ? "创建管理员账户" : "创建本地账户") : (admin ? "登录管理后台" : "登录本地工作台")}</h1>
+    {setup && <p>在 Container Manager 的容器日志中找到「JRM 初始化码」。密码至少 12 个字符。</p>}
     <Alert error={a.error} />
     <form onSubmit={submit} className="stack">
-      <Field label="账户"><input name="username" autoComplete="username" required autoFocus /></Field>
-      <Field label="密码"><input name="password" type="password" autoComplete="current-password" required /></Field>
-      <button className="primary" disabled={a.working}>登录</button>
+      <Field label="账户"><input name="username" autoComplete="username" maxLength={80} required autoFocus /></Field>
+      <Field label="密码"><input name="password" type="password" autoComplete={setup ? "new-password" : "current-password"} minLength={setup ? 12 : undefined} maxLength={128} required /></Field>
+      {setup && <>
+        <Field label="确认密码"><input name="confirm" type="password" autoComplete="new-password" required /></Field>
+        <Field label="初始化码"><input name="code" type="password" autoComplete="off" maxLength={128} required /></Field>
+      </>}
+      <button className="primary" disabled={a.working}>{setup ? "创建并登录" : "登录"}</button>
     </form>
   </main></div>;
 }

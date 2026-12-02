@@ -6,6 +6,7 @@ services:
       context: ../..
       dockerfile: client/Dockerfile
     restart: unless-stopped
+    user: "10001:10001"
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -15,6 +16,7 @@ services:
     environment:
       JRM_CLIENT_HOSTS: ${JRM_CLIENT_HOSTS:-localhost,127.0.0.1}
       JRM_CLIENT_TLS: ${JRM_CLIENT_TLS:-0}
+      JRM_TRUSTED_PROXIES: ${JRM_TRUSTED_PROXIES:-127.0.0.1}
       HTTP_PROXY: ${JRM_HTTP_PROXY:-}
       HTTPS_PROXY: ${JRM_HTTPS_PROXY:-}
       ALL_PROXY: ${JRM_ALL_PROXY:-}
