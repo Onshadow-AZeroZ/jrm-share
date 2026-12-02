@@ -1,7 +1,7 @@
 name: jrm-share-client
 services:
   client:
-    image: ${JRM_CLIENT_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share:1.1.0}
+    image: ${JRM_CLIENT_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share:1.2.1}
     restart: unless-stopped
     user: "10001:10001"
     read_only: true
@@ -11,9 +11,7 @@ services:
     mem_limit: 3g
     tmpfs: ["/tmp:size=128m,mode=1777"]
     environment:
-      JRM_CLIENT_HOSTS: ${JRM_CLIENT_HOSTS:-localhost,127.0.0.1}
-      JRM_CLIENT_TLS: ${JRM_CLIENT_TLS:-0}
-      JRM_TRUSTED_PROXIES: ${JRM_TRUSTED_PROXIES:-127.0.0.1}
+      JRM_CLIENT_HOSTS: ${JRM_CLIENT_HOSTS:-}
       HTTP_PROXY: ${JRM_HTTP_PROXY:-}
       HTTPS_PROXY: ${JRM_HTTPS_PROXY:-}
       ALL_PROXY: ${JRM_ALL_PROXY:-}

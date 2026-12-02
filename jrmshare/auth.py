@@ -46,19 +46,23 @@ class Password(Input):
     new: str = Field(min_length=12, max_length=128)
 
 
-class Setup(Input):
+class ClientSetup(Input):
     username: str = Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1f\x7f]+$")
     password: str = Field(min_length=12, max_length=128)
+
+
+class Setup(ClientSetup):
     code: str = Field(min_length=1, max_length=128)
 
 
 class Sessions:
-    def __init__(self, db, cookie, secure, audit=None, setup_lock=None):
+    def __init__(self, db, cookie, secure, audit=None, setup_lock=None, *, setup_requires_code=True):
         self.db = db
         self.cookie = cookie
         self.secure = secure
         self.audit = audit
         self.setup_lock = setup_lock
+        self.setup_requires_code = setup_requires_code
         self.setup_digest = None
 
     @staticmethod
@@ -102,13 +106,16 @@ class Sessions:
             yield db, self.check(request, db)
 
     def routes(self, app, prefix):
+        setup_input = Setup if self.setup_requires_code else ClientSetup
+
         @app.get(prefix + "/setup")
         def setup_status():
             with self.db() as db:
-                return {"required": self.setup_digest is not None and not self.has_account(db)}
+                enabled = not self.setup_requires_code or self.setup_digest is not None
+                return {"required": enabled and not self.has_account(db)}
 
         @app.post(prefix + "/setup", status_code=201)
-        def setup(body: Setup, request: Request, response: Response):
+        def setup(body: setup_input, request: Request, response: Response):
             if self.secure and request.url.scheme != "https":
                 fail(403, "HTTPS_REQUIRED", "请通过 HTTPS 打开初始化页面")
             peer = request.client.host if request.client else "unknown"
@@ -119,8 +126,9 @@ class Sessions:
             with self.db() as db:
                 if self.has_account(db):
                     fail(409, "SETUP_COMPLETE", "账户已创建，请刷新并登录")
-                if not self.setup_digest or not secrets.compare_digest(fingerprint(body.code.strip()), self.setup_digest):
-                    fail(403, "INVALID_SETUP_CODE", "初始化码不正确，请查看当前容器日志")
+                if self.setup_requires_code:
+                    if not self.setup_digest or not secrets.compare_digest(fingerprint(body.code.strip()), self.setup_digest):
+                        fail(403, "INVALID_SETUP_CODE", "初始化码不正确，请查看当前容器日志")
                 db.execute(self.setup_lock)
                 if self.has_account(db):
                     fail(409, "SETUP_COMPLETE", "账户已创建，请刷新并登录")

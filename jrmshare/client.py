@@ -1,5 +1,6 @@
 import fcntl
 import hashlib
+import ipaddress
 import json
 import mimetypes
 import os
@@ -12,10 +13,9 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from fastapi import Query, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import PlainTextResponse, Response, StreamingResponse
 from pydantic import Field
 from starlette.concurrency import run_in_threadpool
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import media, preview, replacement, transfer
 from .auth import Sessions
@@ -43,7 +43,6 @@ def initialize():
         migrate("client")
         with local() as db:
             db.execute("INSERT OR IGNORE INTO settings VALUES (1,%s)", (document(LocalConfig().model_dump()),))
-        sessions.announce_setup()
     except BaseException:
         stream.close()
         raise
@@ -75,12 +74,28 @@ async def lifespan(_):
 
 
 app = application("JRM Share Client", lifespan)
-hosts = os.environ.get("JRM_CLIENT_HOSTS", "localhost,127.0.0.1,[::1]").split(",")
-secure = os.environ.get("JRM_CLIENT_TLS", "0") == "1"
-if any(host not in {"localhost", "127.0.0.1", "[::1]"} for host in hosts) and not secure:
-    raise RuntimeError("LAN access requires a TLS reverse proxy and JRM_CLIENT_TLS=1")
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
-sessions = Sessions(local, "__Host-jrm-client" if secure else "jrm-client", secure, setup_lock="BEGIN IMMEDIATE")
+LOCAL_HOSTS = {"localhost"} | {
+    value.strip().lower() for value in os.environ.get("JRM_CLIENT_HOSTS", "").split(",") if value.strip()
+}
+
+
+@app.middleware("http")
+async def local_host(request: Request, call_next):
+    # IP access works without configuration while arbitrary DNS names cannot rebind to the client.
+    host = request.headers.get("host", "")
+    allowed = False
+    try:
+        parsed = urlsplit("//" + host)
+        if parsed.netloc == host and parsed.username is None:
+            allowed = parsed.hostname in LOCAL_HOSTS or bool(ipaddress.ip_address(parsed.hostname))
+    except ValueError:
+        pass
+    if allowed:
+        return await call_next(request)
+    return PlainTextResponse("请使用设备的 IP 地址访问 JRM Share", status_code=400)
+
+
+sessions = Sessions(local, "jrm-client", False, setup_lock="BEGIN IMMEDIATE", setup_requires_code=False)
 sessions.routes(app, LOCAL)
 frontend(app)
 

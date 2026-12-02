@@ -27,7 +27,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Setup"
+                "$ref": "#/components/schemas/ClientSetup"
               }
             }
           },
@@ -1913,6 +1913,30 @@
         "type": "object",
         "title": "BatchControl"
       },
+      "ClientSetup": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Username"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 12,
+            "title": "Password"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "title": "ClientSetup"
+      },
       "Connection": {
         "properties": {
           "name": {
@@ -2270,37 +2294,6 @@
           "path"
         ],
         "title": "Selection"
-      },
-      "Setup": {
-        "properties": {
-          "username": {
-            "type": "string",
-            "maxLength": 80,
-            "minLength": 1,
-            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-            "title": "Username"
-          },
-          "password": {
-            "type": "string",
-            "maxLength": 128,
-            "minLength": 12,
-            "title": "Password"
-          },
-          "code": {
-            "type": "string",
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Code"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "username",
-          "password",
-          "code"
-        ],
-        "title": "Setup"
       },
       "ValidationError": {
         "properties": {

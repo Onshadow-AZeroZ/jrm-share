@@ -25,18 +25,17 @@ JRM Share（Jasna Remote Manager Share）把本地视频管理和远程单 GPU �
 
 ### 客户端
 
-镜像为 `registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share:1.2.0`。发布到 Docker Hub 后，也可以通过配置的 `命名空间/仓库:1.2.0` 拉取。在 NAS 上传入以下设置：
+在 Container Manager 拉取 `azeroz/jrm-client:1.2.1`（AMD64），然后创建容器。也可以使用阿里云镜像 `registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share:1.2.1`。
 
 | 设置 | 填写内容 |
 | --- | --- |
-| 端口 | 宿主机 `9443/TCP` → 容器 `8443/TCP` |
-| 环境变量 | `JRM_ADDRESS` 填 NAS 在浏览器中使用的 IP |
-| 数据挂载 | 专用可写目录 → `/data`，首次启动会为应用设置目录权限 |
-| 视频挂载 | 视频目录 → `/media/videos`，需要写回成果时给容器用户写权限 |
+| 端口 | 宿主机 `9080/TCP` → 容器 `8080/TCP` |
+| 数据 | 专用可写目录 → `/data`，保留此目录供升级使用 |
+| 视频 | 视频目录 → `/media/videos`，需要写回成果时给容器用户 UID/GID `10001:10001` 写权限 |
 
-在访问设备信任客户端数据目录或容器日志提供的 `jrm-root-ca.crt`，打开 `https://NAS的IP:9443/`，用客户端容器自己的初始化码创建本地账户。在「设置」添加视频目录 `videos`，再到「服务器」填入服务端 HTTPS 地址和管理员签发的令牌。服务端使用内部 CA 时，在该服务器连接里上传**服务端**的根证书。
+打开 `http://NAS的IP:9080/`，首次访问直接创建本地账户。升级时沿用原 `/data` 和已有账户，把容器端口改为 `8080`。客户端网页请仅在可信局域网访问，并在部署后及时创建账户。
 
-仅在 Docker 宿主机本地访问客户端时，也可以省略 `JRM_ADDRESS`，将容器 `8080/TCP` 发布到宿主机的 `127.0.0.1`，通过 HTTP 访问。
+在「设置」添加视频目录 `videos`，再到「服务器」填入服务端 HTTPS 地址和管理员签发的令牌。服务端使用内部 CA 时，在该服务器连接里上传**服务端**的根证书。
 
 ### 发布客户端到 Docker Hub
 

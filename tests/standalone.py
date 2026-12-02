@@ -30,21 +30,27 @@ def until(attempt, timeout=125):
 
 
 def exercise(image, side):
-    name = docker("run", "-d", "-e", "JRM_ADDRESS=127.0.0.1", "-p", "127.0.0.1::8443", image)
+    server = side == "server"
+    container_port = "8443" if server else "8080"
+    protocol = "https" if server else "http"
+    environment = ("-e", "JRM_ADDRESS=127.0.0.1") if server else ()
+    name = docker("run", "-d", *environment, "-p", f"127.0.0.1::{container_port}", image)
     try:
-        port = docker("port", name, "8443").rsplit(":", 1)[1]
-        url = f"https://127.0.0.1:{port}"
-        prefix = "/api/v1/" + ("admin" if side == "server" else "local")
-        page = "/admin/" if side == "server" else "/"
+        port = docker("port", name, container_port).rsplit(":", 1)[1]
+        url = f"{protocol}://127.0.0.1:{port}"
+        prefix = "/api/v1/" + ("admin" if server else "local")
+        page = "/admin/" if server else "/"
         with tempfile.TemporaryDirectory() as tmp:
-            crt = Path(tmp) / "root.crt"
-            until(lambda: docker("cp", f"{name}:/data/jrm-root-ca.crt", str(crt)))
-            verify = HTTPSHandler(context=ssl.create_default_context(cafile=str(crt)))
-            browser = build_opener(ProxyHandler({}), verify, HTTPCookieProcessor(http.cookiejar.CookieJar()))
+            handlers = [ProxyHandler({}), HTTPCookieProcessor(http.cookiejar.CookieJar())]
+            if server:
+                crt = Path(tmp) / "root.crt"
+                until(lambda: docker("cp", f"{name}:/data/jrm-root-ca.crt", str(crt)))
+                handlers.append(HTTPSHandler(context=ssl.create_default_context(cafile=str(crt))))
+            browser = build_opener(*handlers)
 
-            def request(path, body=None, expected=200):
+            def request(path, body=None, expected=200, headers=None):
                 data = json.dumps(body).encode() if body is not None else None
-                req = Request(url + path, data, {"Content-Type": "application/json"})
+                req = Request(url + path, data, {"Content-Type": "application/json"} | (headers or {}))
                 try:
                     response = browser.open(req, timeout=5)
                 except HTTPError as exc:
@@ -58,20 +64,28 @@ def exercise(image, side):
             assert b'id="root"' in request(page)
             assert json.loads(request(prefix + "/setup")) == {"required": True}
             code = re.findall(r"Setup code: ([A-Za-z0-9_-]+)", docker("logs", name))
-            assert len(code) == 1
             login = {"username": "first-admin", "password": "a long setup test password"}
-            request(prefix + "/setup", login | {"code": "invalid"}, 403)
-            assert json.loads(request(prefix + "/setup", login | {"code": code[0]}, 201))["username"] == login["username"]
+            if server:
+                assert len(code) == 1
+                request(prefix + "/setup", login | {"code": "invalid"}, 403)
+                setup = login | {"code": code[0]}
+            else:
+                assert not code
+                assert b'id="root"' in request(page, headers={"Host": "192.168.1.50:9080"})
+                request(page, expected=400, headers={"Host": "unexpected.example.com"})
+                request(prefix + "/setup", login, 403, headers={"Sec-Fetch-Site": "cross-site"})
+                setup = login
+            assert json.loads(request(prefix + "/setup", setup, 201))["username"] == login["username"]
             assert json.loads(request(prefix + "/session"))["username"] == login["username"]
-            request(prefix + "/setup", login | {"username": "second", "code": code[0]}, 409)
+            request(prefix + "/setup", setup | {"username": "second"}, 409)
             docker("restart", "-t", "35", name)
-            port = docker("port", name, "8443").rsplit(":", 1)[1]
-            url = f"https://127.0.0.1:{port}"
+            port = docker("port", name, container_port).rsplit(":", 1)[1]
+            url = f"{protocol}://127.0.0.1:{port}"
             until(lambda: request("/health"))
             assert json.loads(request(prefix + "/setup")) == {"required": False}
-            assert docker("logs", name).count("Setup code:") == 1
+            assert docker("logs", name).count("Setup code:") == len(code)
             assert json.loads(request(prefix + "/login", login))["username"] == login["username"]
-        print(f"{side}: HTTPS, first-web-visit setup, login and restart passed")
+        print(f"{side}: {protocol.upper()}, first-web-visit setup, login and restart passed")
     except Exception:
         logs = docker("logs", name)
         print(re.sub(r"(Setup code: )\S+", r"\1[redacted]", logs), file=sys.stderr)

@@ -57,16 +57,15 @@ def connect_health(port, host):
 
 
 def health(side):
-    use_tls = side == "server" or bool(os.environ.get("JRM_ADDRESS"))
-    host = "localhost" if use_tls else os.environ.get("JRM_CLIENT_HOSTS", "localhost").split(",")[0]
-    connect_health(8080, host)
-    if use_tls:
-        tls = ssl.create_default_context(cafile=str(DATA / "jrm-root-ca.crt"))
-        public_host = address(os.environ["JRM_ADDRESS"].strip()).strip("[]")
-        with socket.create_connection(("127.0.0.1", 8443), timeout=2) as connection:
-            with tls.wrap_socket(connection, server_hostname=public_host):
-                pass
-    if side == "server" and time.time() - Path("/tmp/jrm-worker-health").stat().st_mtime > 45:
+    connect_health(8080, "localhost")
+    if side == "client":
+        return
+    tls = ssl.create_default_context(cafile=str(DATA / "jrm-root-ca.crt"))
+    public_host = address(os.environ["JRM_ADDRESS"].strip()).strip("[]")
+    with socket.create_connection(("127.0.0.1", 8443), timeout=2) as connection:
+        with tls.wrap_socket(connection, server_hostname=public_host):
+            pass
+    if time.time() - Path("/tmp/jrm-worker-health").stat().st_mtime > 45:
         raise RuntimeError("GPU Worker 心跳已超时")
 
 
@@ -152,16 +151,12 @@ COMMIT;
     os.environ["JRM_WORKER_DATABASE"] = f"host={socket_dir} dbname=postgres user=jrm_worker"
 
 
-def start_web(services, side, use_tls):
-    args = (*UVICORN, f"jrmshare.{side}:app", "--host", "127.0.0.1" if use_tls else "0.0.0.0",
-            "--port", "8080", "--forwarded-allow-ips",
-            "127.0.0.1" if use_tls else os.environ.get("JRM_TRUSTED_PROXIES", "127.0.0.1"), "--no-access-log")
-    if side == "server":
-        # setpriv --reset-env strips application variables. Pass only the DB role for this process.
-        services.start("Web", *APPUSER, "env", f"JRM_DATABASE={os.environ['JRM_DATABASE']}",
-                       "JRM_WORK=/data/work", "JRM_WEB=/app/web/dist", "PYTHONUNBUFFERED=1", *args)
-    else:
-        services.start("Web", *args)
+def start_web(services):
+    # setpriv --reset-env strips application variables. Pass only the DB role for this process.
+    services.start("Web", *APPUSER, "env", f"JRM_DATABASE={os.environ['JRM_DATABASE']}",
+                   "JRM_WORK=/data/work", "JRM_WEB=/app/web/dist", "PYTHONUNBUFFERED=1", *UVICORN,
+                   "jrmshare.server:app", "--host", "127.0.0.1", "--port", "8080",
+                   "--forwarded-allow-ips", "127.0.0.1", "--no-access-log")
     services.wait(web_ready, "Web 服务未就绪")
 
 
@@ -170,9 +165,8 @@ def web_ready():
     return True
 
 
-def start_tls(services, side, host):
-    config = RUNTIME / "Caddyfile" if side == "server" else DATA / "Caddyfile"
-    upstream_host = "\n        header_up Host localhost" if side == "client" and host.startswith("[") else ""
+def start_tls(services, host):
+    config = RUNTIME / "Caddyfile"
     config.write_text(f"""{{
     admin off
     skip_install_trust
@@ -188,16 +182,14 @@ https://{host}:8443 {{
         max_size 4194304
     }}
     header Strict-Transport-Security "max-age=31536000"
-    reverse_proxy 127.0.0.1:8080 {{{upstream_host}
+    reverse_proxy 127.0.0.1:8080 {{
         flush_interval -1
     }}
 }}
 """)
     caddy_data = DATA / "caddy"
-    if side == "server":
-        prepare_directory(caddy_data, "www-data")
-    prefix = (*CADDYUSER, "env") if side == "server" else ("env",)
-    services.start("HTTPS", *prefix, f"XDG_DATA_HOME={caddy_data}", f"XDG_CONFIG_HOME={caddy_data}",
+    prepare_directory(caddy_data, "www-data")
+    services.start("HTTPS", *CADDYUSER, "env", f"XDG_DATA_HOME={caddy_data}", f"XDG_CONFIG_HOME={caddy_data}",
                    "caddy", "run", "--config", config, "--adapter", "caddyfile")
     ca = caddy_data / "caddy/pki/authorities/local/root.crt"
     services.wait(ca.is_file, "HTTPS 根证书未生成")
@@ -213,41 +205,38 @@ def stop(*_):
     STOP = True
 
 
-def run(side):
-    if side == "client" and os.geteuid() == 0:
+def run_client():
+    if os.geteuid() == 0:
         prepare_directory(DATA, "jrm")
         os.environ["HOME"] = "/home/jrm"
         os.execvp(CLIENTUSER[0], (*CLIENTUSER, sys.executable, "-m", "jrmshare.standalone", "client"))
+    os.execl(sys.executable, *UVICORN, "jrmshare.client:app", "--host", "0.0.0.0", "--port", "8080",
+             "--no-proxy-headers", "--no-access-log")
+
+
+def run_server():
     raw_host = os.environ.get("JRM_ADDRESS", "").strip()
-    if side == "client" and not raw_host:
-        os.execl(sys.executable, *UVICORN, "jrmshare.client:app", "--host", "0.0.0.0", "--port", "8080",
-                 "--forwarded-allow-ips", os.environ.get("JRM_TRUSTED_PROXIES", "127.0.0.1"), "--no-access-log")
     host = address(raw_host)
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     services = Services()
     guard = None
     try:
-        if side == "server":
-            RUNTIME.mkdir(exist_ok=True)
-            DATA.chmod(0o755)
-            guard = (DATA / ".server.lock").open("a")
-            try:
-                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise RuntimeError("另一个服务端容器正在使用此 /data 目录") from None
-            prepare_directory(DATA / "work", "jrm")
-            start_database(services)
-            Path("/tmp/jrm-worker-health").unlink(missing_ok=True)
-        else:
-            os.environ["JRM_CLIENT_HOSTS"] = f"{host},localhost,127.0.0.1"
-            os.environ["JRM_CLIENT_TLS"] = "1"
-        start_web(services, side, True)
-        if side == "server":
-            # Preserve GPU runtime and Jasna environment when dropping the worker UID.
-            services.start("Worker", "setpriv", "--reuid=jrm", "--regid=jrm", "--init-groups",
-                           "env", "HOME=/home/jrm", sys.executable, "-m", "jrmshare.worker")
-        start_tls(services, side, host)
+        RUNTIME.mkdir(exist_ok=True)
+        DATA.chmod(0o755)
+        guard = (DATA / ".server.lock").open("a")
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("另一个服务端容器正在使用此 /data 目录") from None
+        prepare_directory(DATA / "work", "jrm")
+        start_database(services)
+        Path("/tmp/jrm-worker-health").unlink(missing_ok=True)
+        start_web(services)
+        # Preserve GPU runtime and Jasna environment when dropping the worker UID.
+        services.start("Worker", "setpriv", "--reuid=jrm", "--regid=jrm", "--init-groups",
+                       "env", "HOME=/home/jrm", sys.executable, "-m", "jrmshare.worker")
+        start_tls(services, host)
         while True:
             services.check()
             time.sleep(0.5)
@@ -262,5 +251,7 @@ def run(side):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[2] == "health":
         health(sys.argv[1])
+    elif sys.argv[1] == "client":
+        run_client()
     else:
-        run(sys.argv[1])
+        run_server()
