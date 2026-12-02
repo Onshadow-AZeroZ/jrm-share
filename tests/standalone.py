@@ -1,5 +1,6 @@
 """Exercise both direct Docker deployments without a Compose project or a GPU."""
 
+import argparse
 import http.cookiejar
 import json
 import re
@@ -80,5 +81,13 @@ def exercise(image, side):
 
 
 if __name__ == "__main__":
-    exercise(sys.argv[1], "server")
-    exercise(sys.argv[2], "client")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--server")
+    parser.add_argument("--client")
+    args = parser.parse_args()
+    if not (args.server or args.client):
+        parser.error("pass at least one image with --server or --client")
+    if args.server:
+        exercise(args.server, "server")
+    if args.client:
+        exercise(args.client, "client")

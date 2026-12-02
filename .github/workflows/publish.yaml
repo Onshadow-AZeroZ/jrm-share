@@ -24,6 +24,7 @@ permissions:
   contents: read
 jobs:
   images:
+    if: github.ref_type == 'tag' || inputs.publish || !inputs.dockerhub
     runs-on: ubuntu-24.04
     env:
       ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
@@ -32,7 +33,6 @@ jobs:
       JRM_PUBLISH_LATEST: ${{ inputs.latest && '1' || '0' }}
       JRM_CACHE_FROM: type=gha
       JRM_CACHE_TO: type=gha,mode=max
-      DOCKERHUB_CLIENT_IMAGE: ${{ vars.DOCKERHUB_CLIENT_IMAGE }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -50,7 +50,7 @@ jobs:
           JRM_TEST_VERSION: ${{ env.JRM_VERSION }}
         run: scripts/test-software.sh
       - name: Verify single-container deployments
-        run: python3 tests/standalone.py "jrm-share-standalone:$JRM_VERSION" "jrm-share-client:$JRM_VERSION"
+        run: python3 tests/standalone.py --server "jrm-share-standalone:$JRM_VERSION" --client "jrm-share-client:$JRM_VERSION"
       - name: Scan image
         uses: aquasecurity/trivy-action@0.35.0
         with:
@@ -69,17 +69,30 @@ jobs:
       - name: Publish versioned images
         if: github.ref_type == 'tag' || inputs.publish
         run: scripts/images.sh publish all
-      - name: Sign in to Docker Hub
-        if: inputs.dockerhub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: Publish the multi-platform client to Docker Hub
-        if: inputs.dockerhub
-        run: scripts/images.sh publish-dockerhub client
       - name: Verify ARM64 client basic startup
         if: github.ref_type != 'tag' && !inputs.publish
         run: |
           JRM_CLIENT_PLATFORMS=linux/arm64 JRM_IMAGE_PREFIX=validation/ scripts/images.sh build client
           docker run --platform linux/arm64 --rm "validation/jrm-share-client:$JRM_VERSION" python -m jrmshare.manage client migrate
+  dockerhub-client:
+    if: inputs.dockerhub
+    runs-on: ubuntu-24.04
+    env:
+      JRM_VERSION: ${{ inputs.version }}
+      JRM_PUBLISH_LATEST: ${{ inputs.latest && '1' || '0' }}
+      DOCKERHUB_CLIENT_IMAGE: ${{ vars.DOCKERHUB_CLIENT_IMAGE }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Verify client installation and web setup
+        run: |
+          scripts/images.sh build client
+          python3 tests/standalone.py --client "jrm-share-client:$JRM_VERSION"
+      - name: Sign in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Publish the multi-platform client to Docker Hub
+        run: scripts/images.sh publish-dockerhub client

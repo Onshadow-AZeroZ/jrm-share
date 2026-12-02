@@ -30,7 +30,7 @@ jobs:
       - run: docker compose -f deploy/server/compose.yaml build server worker
       - run: JRM_TEST_STANDALONE=1 scripts/test-software.sh
       - run: docker build --target standalone -t jrm-share-standalone:test -f server/Dockerfile .
-      - run: python3 tests/standalone.py jrm-share-standalone:test jrm-share-client:1.0.0
+      - run: python3 tests/standalone.py --server jrm-share-standalone:test --client jrm-share-client:1.0.0
       - uses: aquasecurity/trivy-action@0.35.0
         with:
           image-ref: jrm-share-server:1.0.0
