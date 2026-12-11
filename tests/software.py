@@ -45,6 +45,66 @@ def login(client, username):
     client.headers["X-CSRF-Token"] = session["csrf"]
 
 
+
+def test_segments(owner, other, template, video):
+    import struct
+
+    mib = 2**20
+    length = 64 * mib
+    padding = length - len(video)
+    # A valid MP4 free box contains incompressible data without changing media.
+    source = video + struct.pack(">I4s", padding, b"free") + os.urandom(padding - 8)
+    path = "jobs/" + checked(owner.post("jobs", json=dict(template, size=length,
+                            sha256=hashlib.sha256(source).hexdigest()),
+                            headers={"Idempotency-Key": uuid.uuid4().hex}))["id"]
+    wait(lambda: checked(owner.get(path)), lambda j: j["state"] == "UPLOAD_AUTHORIZED")
+    plan = {"segment_size": 8 * mib}
+    assert checked(owner.post(path + "/upload/session", json=plan))["committed"] == []
+    checked(other.post(path + "/upload/session", json=plan), 404)
+    step = plan["segment_size"]
+
+    traces = []
+    def trace(event, info):
+        if event.endswith(("connect_tcp.complete", "start_tls.complete")):
+            traces.append(event)
+    def put(i, digest=None, content=None):
+        data = source[i*step:(i+1)*step]
+        body = (data[j:j+2**19] for j in range(0, len(data), 2**19))
+        return owner.put(f"{path}/upload/segments/{i}", content=body if content is None else content,
+                         extensions={"trace": trace}, headers={"Content-Length": str(len(data)), "Segment-Sha256": digest or hashlib.sha256(data).hexdigest()})
+
+    checked(put(7, "0" * 64), 422)
+    checked(put(7))
+    checked(put(7, "1" * 64), 409)
+    checked(put(7))  # Simulates a lost result following a durable commit.
+    checked(owner.post(path + "/upload/complete"), 409)
+    assert checked(owner.post(path + "/upload/session", json=plan))["committed"] == [7]
+    if os.environ.get("JRM_TEST_V2_RESTART") == "1":
+        Path("/tmp/jrm-software-v2-ready").touch()
+        wait(lambda: Path("/tmp/jrm-software-v2-resume").exists())
+    assert checked(owner.post(path + "/upload/session", json=plan))["committed"] == [7]
+    traces.clear()
+    began = time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for index, reply in enumerate(pool.map(put, range(7))):
+            assert checked(reply)["committed"] == index
+    throughput = 56 / (time.monotonic() - began)
+    handshakes = sum(event.endswith("start_tls.complete") for event in traces)
+    assert handshakes <= 4, traces
+    checked(owner.post(path + "/upload/complete"))
+    wait(lambda: checked(owner.get(path)), lambda j: j["state"] == "RESULT_READY")
+    meta = checked(owner.get(path + "/result"))
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        def get(i):
+            start, end = i * meta["size"] // 4, (i+1) * meta["size"] // 4 - 1
+            return checked(owner.get(path + "/download", headers={"Range": f"bytes={start}-{end}",
+                                                                  "If-Range": meta["etag"]}), 206).content
+        assert hashlib.sha256(b"".join(pool.map(get, range(4)))).hexdigest() == meta["sha256"]
+    checked(owner.post(path + "/acknowledge", json={"size": meta["size"], "sha256": meta["sha256"]}))
+    wait(lambda: checked(owner.get(path)), lambda j: j["state"] == "CLEANED")
+    print(f"PASS: v2 upload 64 MiB, checksum/conflict/ownership, durable checkpoints, four-way Range; "
+          f"56 MiB four-way upload {throughput:.2f} MiB/s; {handshakes} new TLS handshakes / 7 requests", flush=True)
+
 def main():
     no_sni = ssl.create_default_context(cafile=str(CA))
     no_sni.check_hostname = False
@@ -56,7 +116,8 @@ def main():
                     "-i", "testsrc=size=160x90:rate=12:duration=1.4", "-threads", "1",
                     "-pix_fmt", "yuv420p", "-c:v", "libx264", str(ff)], check=True)
     payload = ff.read_bytes()
-    manual = lambda token: httpx.Client(base_url=REMOTE + "/", verify=VERIFY, headers={"Authorization": "Bearer " + token})
+    manual = lambda token: httpx.Client(base_url=REMOTE + "/", verify=VERIFY, timeout=httpx.Timeout(65, connect=10),
+                                      headers={"Authorization": "Bearer " + token})
     with (httpx.Client(base_url=REMOTE + "/admin/", verify=VERIFY) as admin,
           httpx.Client(base_url=LOCAL + "/") as client):
         wait(lambda: client.get("session").status_code in (200, 401))
@@ -150,6 +211,8 @@ def main():
                 checked(owner.post(path + "/acknowledge", json=receipt))
                 checked(owner.post(path + "/acknowledge", json=receipt))
                 wait(lambda: checked(owner.get(path)), lambda r: r["state"] == "CLEANED")
+            if (checked(bravo.get("server-info")).get("transfer") or {}).get("versions") == [1, 2]:
+                test_segments(bravo, alpha, bravo_create, payload)
             checked(admin.delete(f"users/{user_b['id']}/tokens/{b_token['id']}"))
             checked(bravo.get("me"), 401)
             checked(admin.get("usage"))
@@ -167,6 +230,18 @@ def main():
                              "token": a_token["token"], "ca": CA.read_text()}))
         assert "token" not in connection and "ca" not in connection
         connection = checked(client.post(f"connections/{connection['id']}/test"))
+        endpoint = f"connections/{connection['id']}/network"
+        if (connection["info"].get("transfer") or {}).get("diagnostics") and client.get(endpoint).status_code != 404:
+            checked(client.post(endpoint, json={"size_mib": 16, "connections": 4, "route": "direct"}))
+            diag = wait(lambda: checked(client.get(endpoint)), lambda r: not r["running"])
+            assert diag["history"] and not diag["error"], diag
+            report = diag["history"][0]
+            for direction in ("upload", "download"):
+                assert report[direction]["bytes"] == 16 * 2**20 and len(report[direction]["streams"]) == 4
+            print(f"PASS: authenticated 16 MiB x2 diagnostics over HTTPS, upload "
+                  f"{report['upload']['speed']/2**20:.2f} MiB/s, download {report['download']['speed']/2**20:.2f} MiB/s",
+                  flush=True)
+
         cases = {"replace": ff, "beside": ff.with_name("clip_beside.mp4"),
                  "directory": ff.with_name("clip_directory.mp4")}
         for mode, source in cases.items():

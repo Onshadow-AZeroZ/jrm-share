@@ -1,3 +1,6 @@
+from typing import Literal
+
+from . import diagnostics
 import fcntl
 import hashlib
 import ipaddress
@@ -61,6 +64,7 @@ async def lifespan(_):
         yield
     finally:
         stop.set()
+        diagnostics.stop_all()
         for thread in threads:
             await run_in_threadpool(thread.join, 2)
         if not any(thread.is_alive() for thread in threads):
@@ -100,6 +104,16 @@ sessions.routes(app, LOCAL)
 frontend(app)
 
 
+class TransferSettings(Input):
+    upload_mode: Literal["auto", "single", "parallel"] = "auto"
+    download_mode: Literal["auto", "single", "parallel"] = "auto"
+    upload_connections: int = Field(8, ge=1, le=16)
+    download_connections: int = Field(8, ge=1, le=16)
+    segment_mib: int = Field(32, ge=4, le=128)
+    upload_inherit: bool = False
+    download_inherit: bool = False
+
+
 class Connection(Input):
     name: str = Field(min_length=1, max_length=100)
     url: str = Field(min_length=8, max_length=500)
@@ -108,6 +122,7 @@ class Connection(Input):
     upload_proxy: str | None = Field(None, max_length=500)
     download_proxy: str | None = Field(None, max_length=500)
     ca: str | None = Field(None, max_length=50000)
+    transfer_settings: TransferSettings | None = None
 
 
 class Root(Input):
@@ -195,7 +210,7 @@ def openapi(request: Request):
 
 
 def connection_view(row):
-    result = decoded(row, ("capabilities", "info"))
+    result = decoded(row, ("capabilities", "info", "transfer_settings"))
     return {k: v for k, v in result.items() if k not in ("token", "upload_proxy", "download_proxy", "ca")} | {
         "has_upload_proxy": bool(row["upload_proxy"]), "has_download_proxy": bool(row["download_proxy"]),
         "has_ca": bool(row["ca"])}
@@ -249,6 +264,9 @@ def save_connection(body: Connection, request: Request, cid: str | None = None):
                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
                        (cid, body.name, body.url.rstrip("/"), token, body.timeout, body.upload_proxy,
                         body.download_proxy, body.ca))
+        if body.transfer_settings is not None:
+            db.execute("UPDATE connections SET transfer_settings=%s WHERE id=%s",
+                       (document(body.transfer_settings.model_dump()), cid))
         return connection_view(lookup(db, "connections", cid))
 
 
@@ -625,7 +643,7 @@ def job_detail(jid: str, request: Request):
         reviews = db.execute("""SELECT r.* FROM reviews r JOIN attempts a ON a.id=r.attempt_id
                              WHERE a.job_id=%s ORDER BY reviewed DESC""", (jid,)).fetchall()
         saves = db.execute("SELECT * FROM replacements WHERE job_id=%s ORDER BY updated DESC", (jid,)).fetchall()
-        return {"job": job_view(row), "attempts": [decoded(a, ("remote_status",)) for a in attempts],
+        return {"job": {**job_view(row), "transfer": transfer.PROGRESS.get(row["aid"])}, "attempts": [decoded(a, ("remote_status",)) for a in attempts],
                 "reviews": list(map(dict, reviews)), "saves": list(map(dict, saves))}
 
 
@@ -771,3 +789,34 @@ async def events(request: Request):
                               FROM jobs j JOIN attempts a ON a.id=j.active ORDER BY j.updated DESC LIMIT 150""").fetchall()
             return list(map(dict, rows))
     return event_response(request, snapshot)
+
+class NetworkTest(Input):
+    size_mib: Literal[16, 64, 256] = 16
+    connections: int = Field(1, ge=1, le=16)
+    route: Literal["configured", "direct"] = "configured"
+
+
+@app.get(LOCAL + "/connections/{cid}/network")
+def network_report(cid: str, request: Request):
+    with sessions.authenticated(request) as (db, _):
+        lookup(db, "connections", cid)
+    return diagnostics.report(cid)
+
+
+@app.post(LOCAL + "/connections/{cid}/network")
+def network_start(cid: str, body: NetworkTest, request: Request):
+    with sessions.authenticated(request) as (db, _):
+        connection = dict(lookup(db, "connections", cid))
+    if not connection["server_id"]:
+        fail(409, "CONNECTION_UNVERIFIED", "请先测试服务器连接")
+    if not diagnostics.start(connection, body.size_mib * 2**20, body.connections, body.route):
+        fail(429, "DIAGNOSTICS_RATE", "已有测速运行")
+    return {"running": True}
+
+
+@app.delete(LOCAL + "/connections/{cid}/network")
+def network_stop(cid: str, request: Request):
+    with sessions.authenticated(request) as (db, _):
+        lookup(db, "connections", cid)
+    diagnostics.cancel(cid)
+    return {"ok": True}

@@ -13,7 +13,8 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 from starlette.concurrency import run_in_threadpool
 
-API = "/api/v1"
+from .wire import API, body_limit
+
 CHUNK = 4 * 1024 * 1024
 ID = re.compile(r"[a-f0-9]{32}")
 SHA = r"^[a-f0-9]{64}$"
@@ -70,7 +71,7 @@ class BodyLimit:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
             return await self.app(scope, receive, send)
-        limit = CHUNK if scope["method"] == "PATCH" and scope["path"].endswith("/upload") else 2**20
+        limit = body_limit(scope["method"], scope["path"])
         received = 0
 
         async def bounded():
@@ -86,7 +87,7 @@ class BodyLimit:
 
 
 def application(title, lifespan):
-    app = FastAPI(title=title, version="1.0.0", lifespan=lifespan, docs_url=None,
+    app = FastAPI(title=title, version="1.4.0", lifespan=lifespan, docs_url=None,
                   redoc_url=None, openapi_url=None)
     app.add_middleware(BodyLimit)
 
@@ -98,7 +99,7 @@ def application(title, lifespan):
     @app.middleware("http")
     async def headers(request: Request, call_next):
         length = request.headers.get("content-length")
-        limit = CHUNK if request.method == "PATCH" and request.url.path.endswith("/upload") else 2**20
+        limit = body_limit(request.method, request.url.path)
         if length is not None and (not length.isdecimal() or len(length) > 12 or int(length) > limit):
             return JSONResponse({"detail": {"code": "BODY_LIMIT", "message": "请求体超出限制"}}, status_code=413)
         if request.method in {"POST", "PUT", "PATCH", "DELETE"} and (

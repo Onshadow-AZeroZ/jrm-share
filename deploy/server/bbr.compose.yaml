@@ -1,0 +1,5 @@
+# Optional overlay for a Linux Docker host with BBR available and bridge networking.
+services:
+  gateway:
+    sysctls:
+      net.ipv4.tcp_congestion_control: bbr

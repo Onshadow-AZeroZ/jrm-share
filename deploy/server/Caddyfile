@@ -9,8 +9,16 @@
 		not remote_ip {$JRM_ADMIN_CIDRS:0.0.0.0/0 ::/0}
 	}
 	respond @restricted 403
-	request_body {
-		max_size 4194304
+	@large_upload {
+	    method PUT
+	    path /api/v1/jobs/*/upload/segments/* /api/v1/network/upload
+	}
+	request_body @large_upload {
+	    max_size 134217728
+	}
+	@legacy_upload method PATCH
+	request_body @legacy_upload {
+	    max_size 4194304
 	}
 	header Strict-Transport-Security "max-age=31536000"
 	reverse_proxy server:8080 {

@@ -13,6 +13,7 @@ function Metric({ title, value, description, icon: Icon }: { title: string; valu
 
 export function Overview() {
   const data = useLoad<Row | null>("/overview", null, 5000);
+  const network = useLoad<Row | null>("/network", null, 5000);
   const a = useAction();
   const d = data.data;
   const gpu = d?.worker?.gpu;
@@ -53,6 +54,13 @@ export function Overview() {
           </dl></div>
         </Panel>
       </div>
+      <Panel title="传输监控"><div className="card-content stack">
+        <Alert error={network.error}/>
+        <p>容器默认拥塞控制 {network.data?.namespace_congestion ?? "未知"} · 活跃上传及测速连接 {network.data?.active.length ?? 0} · 活跃成果下载 {network.data?.downloads.reduce((total: number, job: Row) => total + job.download_active, 0) ?? 0}</p>
+        {network.data?.recent.slice(0, 32).map((r: Row) => <small key={r.user + r.direction + r.job}>
+          {network.data?.limits.find((u: Row) => u.id === r.user)?.name ?? r.user.slice(0, 8)} · {r.job.slice(0, 8)} · {r.direction} · {bytes(r.bytes_per_second)}/s
+          {r.sync_count ? " · 同步 " + r.sync_count + " 次 / " + r.sync_seconds.toFixed(3) + " 秒" : ""}</small>)}
+      </div></Panel>
       <Panel title="任务状态"><div className="card-content actions">{d.states.length ? d.states.map((x: any) =>
         <span key={x.state}><Status state={x.state}/> <strong>{x.total}</strong></span>) : <Empty>尚无任务。</Empty>}</div></Panel>
     </>}
@@ -257,6 +265,7 @@ const checkNames: Record<string, string> = {
 };
 export function Environment() {
   const data = useLoad<Row | null>("/overview", null, 5000);
+  const network = useLoad<Row | null>("/network", null, 5000);
   const a = useAction();
   return <>
     <Header title="Jasna 环境" subtitle="检查 Worker、Jasna 版本和当前开放的处理参数。">
@@ -290,6 +299,7 @@ export function Environment() {
 
 export function Storage() {
   const data = useLoad<Row | null>("/overview", null, 5000);
+  const network = useLoad<Row | null>("/network", null, 5000);
   const jobs = useLoad<Row[]>("/jobs?limit=200", [], 8000);
   const storage = useLoad<any>("/storage", null, 8000);
   const a = useAction();
@@ -411,6 +421,8 @@ function ConfigForm({ config, onUpdate }: { config: any; onUpdate: () => Promise
         onChange={e => setState({...state, maintenance:e.target.checked})}/>启用维护模式</label>
       <label className="check"><input type="checkbox" checked={state.drain}
         onChange={e => setState({...state, drain:e.target.checked})}/>维护期完成已经接收的任务</label>
+      <label className="check"><input type="checkbox" checked={state.diagnostics_enabled}
+        onChange={e => setState({...state, diagnostics_enabled:e.target.checked})}/>允许账户主动进行网络测速</label>
       <label className="check"><input type="checkbox" checked={state.monitoring_enabled}
         onChange={e => setState({...state, monitoring_enabled:e.target.checked})}/>采集主机运行指标</label>
       <label className="check"><input type="checkbox" checked={state.paused}

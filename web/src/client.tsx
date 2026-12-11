@@ -314,6 +314,10 @@ export function Tasks({ copy }: { copy: (job: Row) => void }) {
           <span>{date(r.reviewed)} · {r.note || "无备注"}</span><Status state={r.decision.toUpperCase()} /></div>)}</>}
         {data.data.saves.length > 0 && <><h3>保存事务</h3>{data.data.saves.map((r: Row) => <div className="record" key={r.id}>
           <span>{r.destination}<ErrorText value={r.error} /></span>{r.error && <button onClick={() => void action(`/replacements/${r.id}/resume`, "POST")}>恢复事务</button>}</div>)}</>}
+        {j.transfer && <details open><summary>传输详情</summary><p>已确认 {bytes(j.transfer.confirmed)} / {bytes(j.transfer.size)} · 活跃 {j.transfer.active_connections} / {j.transfer.target_connections} 连接</p>
+          <p>近期网络 {bytes(j.transfer.recent_speed)}/s · 平均确认 {bytes(j.transfer.average_speed)}/s · 分段 {j.transfer.segments} · 异常 {j.transfer.retry_events} · 预计 {duration(j.transfer.eta)} · {j.transfer.route}</p>
+          <ul>{j.transfer.streams.map((stream: Row) => <li key={stream.range}>范围 {stream.range} · {bytes(stream.bytes)} · {bytes(stream.speed)}/s</li>)}</ul>
+        </details>}
         <details><summary>参数快照</summary><pre>{JSON.stringify(j.params, null, 2)}</pre></details>
       </div>}
     </Modal>}
@@ -446,6 +450,11 @@ function ConnectionForm({ row, saved }: { row?: Row; saved: (id: string) => Prom
     const raw = Object.fromEntries(new FormData(e.currentTarget));
     const values: Record<string, unknown> = { name: raw.name, url: raw.url, timeout: Number(raw.timeout) };
     if (raw.token) values.token = raw.token;
+    values.transfer_settings = {
+      upload_mode: raw.upload_mode, download_mode: raw.download_mode,
+      upload_connections: Number(raw.upload_connections), download_connections: Number(raw.download_connections),
+      segment_mib: Number(raw.segment_mib), upload_inherit: !!raw.upload_inherit, download_inherit: !!raw.download_inherit,
+    };
     for (const key of ["upload_proxy", "download_proxy", "ca"]) {
       if (raw[key + "_clear"]) values[key] = null;
       else if (raw[key]) values[key] = raw[key];
@@ -463,6 +472,19 @@ function ConnectionForm({ row, saved }: { row?: Row; saved: (id: string) => Prom
         minLength={43} maxLength={43} required={!row} /></Field>
       <Field label="连接超时（秒）"><input type="number" name="timeout" min={3} max={300} defaultValue={row?.timeout ?? 25} required /></Field>
     </div>
+    <details><summary>传输设置</summary><div className="form-grid">
+      {[["upload", "上传"], ["download", "下载"]].map(([key, label]) => <div key={key} className="stack">
+        <Field label={label + "模式"}><select name={key + "_mode"} defaultValue={row?.transfer_settings?.[key + "_mode"] ?? "auto"}>
+          <option value="auto">自动</option><option value="single">单连接</option><option value="parallel">手动并行</option>
+        </select></Field>
+        <Field label={label + "连接数上限"}><input type="number" name={key + "_connections"} min={1} max={16}
+          defaultValue={row?.transfer_settings?.[key + "_connections"] ?? 8} required /></Field>
+        <label className="check"><input type="checkbox" name={key + "_inherit"} defaultChecked={row?.transfer_settings?.[key + "_inherit"]} />
+          未指定代理时继承环境代理（默认直连）</label>
+      </div>)}
+      <Field label="逻辑分段大小（MiB）"><input name="segment_mib" type="number" min={4} max={128}
+        defaultValue={row?.transfer_settings?.segment_mib ?? 32} required /></Field>
+    </div></details>
     <details><summary>代理与自定义 CA</summary><div className="stack">
       {[["upload_proxy", "上传代理"], ["download_proxy", "下载代理"]].map(([k, label]) => <div key={k}>
         <Field label={label}><input name={k} type="password" autoComplete="off" placeholder={row?.["has_" + k] ? "已配置，留空保留" : "HTTP、HTTPS 或 SOCKS5 URL"} /></Field>
@@ -479,6 +501,7 @@ export function Connections() {
   const data = useLoad<Row[]>("/connections", []);
   const [edit, setEdit] = useState<Row | true | null>(null);
   const a = useAction();
+  const [diagnostic, setDiagnostic] = useState<Row | null>(null);
   function test(id: string) {
     return a.act(async () => { try { await api(`/connections/${id}/test`, "POST"); } finally { await data.reload(); } }, "已验证服务器与账户身份");
   }
@@ -500,10 +523,14 @@ export function Connections() {
           {row.info?.usage && <details><summary>账户配额与用量</summary><pre>{JSON.stringify({ 配额: row.info.user.quotas, 用量: row.info.usage }, null, 2)}</pre></details>}
           <div className="actions"><button disabled={a.working} onClick={() => void test(row.id)}><RefreshCw size={16} />测试连接</button>
             <button onClick={() => setEdit(row)}>编辑</button>
+            <button onClick={() => setDiagnostic(row)}>网络诊断</button>
             <button aria-label="删除连接" onClick={() => {
               if (confirm("删除此服务器连接？")) void a.act(async () => { await api("/connections/" + row.id, "DELETE"); await data.reload(); }, "已删除连接");
             }}><Trash2 size={16}/></button></div>
         </div></Panel>)}</div>}
+    {diagnostic && <Modal title={"网络诊断 · " + diagnostic.name} close={() => setDiagnostic(null)}>
+      <NetworkTest row={diagnostic} />
+    </Modal>}
     {edit && <Modal title={edit === true ? "添加服务器" : "编辑服务器"} close={() => setEdit(null)}>
       <ConnectionForm row={edit === true ? undefined : edit} saved={async id => { setEdit(null); await data.reload(); await test(id); }} />
     </Modal>}
@@ -566,4 +593,48 @@ export function ClientSettings({ signedOut }: { signedOut: () => void }) {
     {edit && <Modal title={edit === true ? "添加媒体根目录" : "编辑媒体根目录"} close={() => setEdit(null)}>
       <RootForm row={edit === true ? undefined : edit} done={async () => { setEdit(null); await roots.reload(); }} /></Modal>}
   </>;
+}
+
+function NetworkTest({ row }: { row: Row }) {
+  const path = "/connections/" + row.id + "/network";
+  const data = useLoad<{ history: Row[]; running: boolean; error?: string }>(path, { history: [], running: false }, 1500);
+  const [size, setSize] = useState(16);
+  const [route, setRoute] = useState("configured");
+  const [count, setCount] = useState(1);
+  const a = useAction();
+  const matching: Row[] = data.data.history.filter((r: Row) => r.route === route && r.size === size * 2**20);
+  const recommendation = (key: string) => {
+    if (matching.length < 2) return "完成两种并发的测速后提供建议";
+    const peak = Math.max(...matching.map(r => r[key].speed));
+    return Math.min(...matching.filter(r => r[key].speed >= peak * .95).map(r => r.connections)) + " 条连接";
+  };
+  return <div className="stack">
+    <Alert error={data.error || a.error || data.data.error}/>
+    <div className="form-grid">
+      <Field label="每方向数据量"><select value={size} onChange={e => setSize(Number(e.target.value))}>
+        <option value={16}>16 MiB</option><option value={64}>64 MiB</option><option value={256}>256 MiB</option>
+      </select></Field>
+      <Field label="并发连接数"><input type="number" min={1} max={16} value={count} onChange={e => setCount(Number(e.target.value))}/></Field>
+      <Field label="链路"><select value={route} onChange={e => setRoute(e.target.value)}><option value="configured">当前配置</option><option value="direct">强制直连</option></select></Field>
+    </div>
+    <p>预计消耗最多 {size * 2} MiB 测试数据，加上协议开销。测试使用同一个 HTTPS 入口，不读写视频文件。</p>
+    <div className="actions">
+      <button className="primary" disabled={a.working || data.data.running || count < 1 || count > 16 || !Number.isInteger(count)}
+        onClick={() => void a.act(async () => { await api(path, "POST", { size_mib: size, connections: count, route }); await data.reload(); })}>开始测速</button>
+      {data.data.running && <button onClick={() => void a.act(async () => { await api(path, "DELETE"); await data.reload(); })}>停止测速</button>}
+    </div>
+    <p>上传建议 {recommendation("upload")} · 下载建议 {recommendation("download")}</p>
+    {matching.map(r => <details key={r.time}><summary>{r.connections} 连接 · 上传 {bytes(r.upload.speed)}/s · 下载 {bytes(r.download.speed)}/s</summary>
+      <p>容器默认拥塞控制 {r.namespace_congestion ?? "未知"}</p>
+      {[["upload", "上传"], ["download", "下载"]].map(([key, label]) => {
+        const d = r[key];
+        return <div key={key}><strong>{label}</strong><p>{d.protocol} · 延迟 {Math.round(d.latency_ms)} ms · TCP {d.connect_ms == null ? "未知" : Math.round(d.connect_ms) + " ms"} · TLS {d.tls_ms == null ? "未知" : Math.round(d.tls_ms) + " ms"} · TCP 算法 {d.socket_congestion ?? "未知"}</p>
+          <p>{bytes(d.bytes)} · {duration(d.seconds)} · {d.used_proxy ? "配置代理" : d.inherited_proxy ? "继承代理环境" : "直连"}</p>
+          <ul>{d.streams.map((part: Row, i: number) => <li key={i}>{bytes(part.bytes / part.seconds)}/s · {bytes(part.bytes)}</li>)}</ul>
+          {d.samples.length > 1 && <details><summary>速度采样</summary><p>{d.samples.slice(1).map((point: number[], i: number) =>
+            point[0] + "s " + bytes((point[1] - d.samples[i][1]) / (point[0] - d.samples[i][0])) + "/s").join(" · ")}</p></details>}
+        </div>;
+      })}
+    </details>)}
+  </div>;
 }

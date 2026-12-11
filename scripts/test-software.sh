@@ -27,6 +27,14 @@ if [[ ${JRM_TEST_STANDALONE:-0} != 1 ]]; then ./scripts/server-secrets.sh; fi
 # Initialize the test media volume as the image user. Production uses a media bind mount.
 "${compose[@]}" run --rm --no-deps -u 0 client chown 10001:10001 /media/videos
 "${compose[@]}" up -d --no-build client
+if [[ -n ${JRM_TEST_NETEM_IMAGE:-} ]]; then
+  # Apply outbound delay/loss only in this disposable test client's namespace.
+  test_client=$("${compose[@]}" ps -q client)
+  [[ -n $test_client ]]
+  docker run --pull never --rm --network "container:$test_client" --cap-add NET_ADMIN \
+    "$JRM_TEST_NETEM_IMAGE" tc qdisc replace dev eth0 root netem limit 10000 delay 250ms loss 0.1% rate 40mbit
+  echo "SIMULATED: 250 ms outbound delay, 0.1% outbound loss and 40 Mbit/s (isolated test client)"
+fi
 tries=0
 until "${compose[@]}" exec -T gateway test -f /data/caddy/pki/authorities/local/root.crt; do
   sleep 1
@@ -43,23 +51,27 @@ printf '%s\n%s\n' "$fixture_password" "$fixture_password" |
 restart_tracker=
 if [[ ${JRM_TEST_RESTART:-1} == 1 ]]; then
   (
-    for ((attempt=0; attempt<100; attempt++)); do
-      if "${compose[@]}" exec -T client test -f /tmp/jrm-software-upload-ready; then
-        "${compose[@]}" restart postgres server
-        "${compose[@]}" up -d --no-build --wait postgres server
-        "${compose[@]}" exec -T client touch /tmp/jrm-software-upload-resume
-        exit 0
-      fi
-      sleep 1
+    signals=(upload)
+    if [[ ${JRM_TEST_V2_RESTART:-0} == 1 ]]; then signals+=(v2); fi
+    for label in "${signals[@]}"; do
+      for ((attempt=0; attempt<125; attempt++)); do
+        if "${compose[@]}" exec -T client test -f "/tmp/jrm-software-$label-ready"; then
+          "${compose[@]}" restart postgres server
+          "${compose[@]}" up -d --no-build --wait postgres server
+          "${compose[@]}" exec -T client touch "/tmp/jrm-software-$label-resume"
+          break
+        fi
+        sleep 1
+      done
+      (( attempt < 125 )) || exit 1
     done
-    exit 1
   ) &
   restart_tracker=$!
 fi
 if [[ ${JRM_TEST_STANDALONE:-0} == 1 ]]; then
   "${compose[@]}" run --rm --no-deps bootstrap
 fi
-"${compose[@]}" exec -T -e PYTHONPATH=/app -e "JRM_TEST_RESTART=${JRM_TEST_RESTART:-1}" client python /tests/software.py
+"${compose[@]}" exec -T -e PYTHONPATH=/app -e "JRM_TEST_RESTART=${JRM_TEST_RESTART:-1}" -e "JRM_TEST_V2_RESTART=${JRM_TEST_V2_RESTART:-0}" client python /tests/software.py
 if [[ -n $restart_tracker ]]; then
   wait "$restart_tracker"
   "${compose[@]}" restart client

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "JRM Share Client",
-    "version": "1.0.0"
+    "version": "1.4.0"
   },
   "paths": {
     "/api/v1/local/setup": {
@@ -1816,6 +1816,123 @@
           }
         }
       }
+    },
+    "/api/v1/local/connections/{cid}/network": {
+      "get": {
+        "summary": "Network Report",
+        "operationId": "network_report_api_v1_local_connections__cid__network_get",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Network Start",
+        "operationId": "network_start_api_v1_local_connections__cid__network_post",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NetworkTest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Network Stop",
+        "operationId": "network_stop_api_v1_local_connections__cid__network_delete",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2005,6 +2122,16 @@
               }
             ],
             "title": "Ca"
+          },
+          "transfer_settings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TransferSettings"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -2071,6 +2198,39 @@
           "password"
         ],
         "title": "Login"
+      },
+      "NetworkTest": {
+        "properties": {
+          "size_mib": {
+            "type": "integer",
+            "enum": [
+              16,
+              64,
+              256
+            ],
+            "title": "Size Mib",
+            "default": 16
+          },
+          "connections": {
+            "type": "integer",
+            "maximum": 16.0,
+            "minimum": 1.0,
+            "title": "Connections",
+            "default": 1
+          },
+          "route": {
+            "type": "string",
+            "enum": [
+              "configured",
+              "direct"
+            ],
+            "title": "Route",
+            "default": "configured"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "NetworkTest"
       },
       "Password": {
         "properties": {
@@ -2294,6 +2454,64 @@
           "path"
         ],
         "title": "Selection"
+      },
+      "TransferSettings": {
+        "properties": {
+          "upload_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "single",
+              "parallel"
+            ],
+            "title": "Upload Mode",
+            "default": "auto"
+          },
+          "download_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "single",
+              "parallel"
+            ],
+            "title": "Download Mode",
+            "default": "auto"
+          },
+          "upload_connections": {
+            "type": "integer",
+            "maximum": 16.0,
+            "minimum": 1.0,
+            "title": "Upload Connections",
+            "default": 8
+          },
+          "download_connections": {
+            "type": "integer",
+            "maximum": 16.0,
+            "minimum": 1.0,
+            "title": "Download Connections",
+            "default": 8
+          },
+          "segment_mib": {
+            "type": "integer",
+            "maximum": 128.0,
+            "minimum": 4.0,
+            "title": "Segment Mib",
+            "default": 32
+          },
+          "upload_inherit": {
+            "type": "boolean",
+            "title": "Upload Inherit",
+            "default": false
+          },
+          "download_inherit": {
+            "type": "boolean",
+            "title": "Download Inherit",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "TransferSettings"
       },
       "ValidationError": {
         "properties": {

@@ -53,6 +53,7 @@ class Config(Input):
     result_ttl: int = Field(24 * 3600, ge=60, le=30 * 86400)
     queued_ttl: int = Field(14 * 86400, ge=60, le=365 * 86400)
     execution_timeout: int = Field(12 * 3600, ge=10, le=48 * 3600)
+    diagnostics_enabled: bool = True
     monitoring_enabled: bool = True
     monitoring_interval: int = Field(5, ge=2, le=120)
     audit_days: int = Field(90, ge=1, le=3650)
@@ -68,7 +69,7 @@ def jsonb(obj):
 
 
 def settings(db):
-    return db.execute("SELECT value FROM config WHERE id=1").fetchone()["value"]
+    return {"diagnostics_enabled": True, **db.execute("SELECT value FROM config WHERE id=1").fetchone()["value"]}
 
 
 def lock(db):

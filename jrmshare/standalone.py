@@ -156,7 +156,7 @@ def start_web(services):
     services.start("Web", *APPUSER, "env", f"JRM_DATABASE={os.environ['JRM_DATABASE']}",
                    "JRM_WORK=/data/work", "JRM_WEB=/app/web/dist", "PYTHONUNBUFFERED=1", *UVICORN,
                    "jrmshare.server:app", "--host", "127.0.0.1", "--port", "8080",
-                   "--forwarded-allow-ips", "127.0.0.1", "--no-access-log")
+                   "--forwarded-allow-ips", "127.0.0.1", "--timeout-keep-alive", "75", "--no-access-log")
     services.wait(web_ready, "Web 服务未就绪")
 
 
@@ -178,7 +178,15 @@ def start_tls(services, host):
 }}
 https://{host}:8443 {{
     tls internal
-    request_body {{
+    @large_upload {{
+        method PUT
+        path /api/v1/jobs/*/upload/segments/* /api/v1/network/upload
+    }}
+    request_body @large_upload {{
+        max_size 134217728
+    }}
+    @legacy_upload method PATCH
+    request_body @legacy_upload {{
         max_size 4194304
     }}
     header Strict-Transport-Security "max-age=31536000"

@@ -108,11 +108,22 @@ class StorageTests(unittest.TestCase):
 
     def test_durable_sqlite_migrations(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(db, "DATA", Path(directory)):
+            original = db.MIGRATIONS
+            v1 = Path(directory) / "v1" / "client"
+            v1.mkdir(parents=True)
+            (v1 / "001_initial.sql").write_text((original / "client" / "001_initial.sql").read_text())
+            with patch.object(db, "MIGRATIONS", v1.parent):
+                db.migrate("client")
+            with db.local() as sqlite:
+                sqlite.execute("""INSERT INTO connections(id,name,url,token,timeout)
+                                  VALUES ('old','Existing','https://example.test','test',25)""")
             db.migrate("client")
             db.migrate("client")
             with db.local() as sqlite:
                 self.assertEqual(sqlite.execute("PRAGMA journal_mode").fetchone()[0], "wal")
-                self.assertEqual(sqlite.execute("SELECT count(*) FROM schema_version").fetchone()[0], 1)
+                self.assertEqual(sqlite.execute("SELECT count(*) FROM schema_version").fetchone()[0], 2)
+                self.assertEqual(sqlite.execute("SELECT name,transfer_settings FROM connections").fetchone()[:],
+                                 ("Existing", "{}"))
                 with self.assertRaises(sqlite3.IntegrityError):
                     sqlite.execute("INSERT INTO sessions VALUES ('a','missing','csrf',1)")
 

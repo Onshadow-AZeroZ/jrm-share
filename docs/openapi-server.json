@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "JRM Share Server",
-    "version": "1.0.0"
+    "version": "1.4.0"
   },
   "paths": {
     "/api/v1/admin/setup": {
@@ -1644,6 +1644,358 @@
           }
         }
       }
+    },
+    "/api/v1/jobs/{jid}/upload/session": {
+      "post": {
+        "summary": "Upload Session",
+        "operationId": "upload_session_api_v1_jobs__jid__upload_session_post",
+        "parameters": [
+          {
+            "name": "jid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Jid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadPlan"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{jid}/upload/segments/{idx}": {
+      "put": {
+        "summary": "Upload Segment",
+        "operationId": "upload_segment_api_v1_jobs__jid__upload_segments__idx__put",
+        "parameters": [
+          {
+            "name": "jid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Jid"
+            }
+          },
+          {
+            "name": "idx",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Idx"
+            }
+          },
+          {
+            "name": "content-length",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 134217728,
+              "minimum": 1,
+              "title": "Content-Length"
+            }
+          },
+          {
+            "name": "segment-sha256",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$",
+              "title": "Segment-Sha256"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{jid}/upload/complete": {
+      "post": {
+        "summary": "Complete Upload",
+        "operationId": "complete_upload_api_v1_jobs__jid__upload_complete_post",
+        "parameters": [
+          {
+            "name": "jid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Jid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/network": {
+      "get": {
+        "summary": "Network Latency",
+        "operationId": "network_latency_api_v1_network_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create Network Run",
+        "operationId": "create_network_run_api_v1_network_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NetworkRun"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/network/{ticket}": {
+      "delete": {
+        "summary": "Stop Network Run",
+        "operationId": "stop_network_run_api_v1_network__ticket__delete",
+        "parameters": [
+          {
+            "name": "ticket",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ticket"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/network/upload": {
+      "put": {
+        "summary": "Network Upload",
+        "operationId": "network_upload_api_v1_network_upload_put",
+        "parameters": [
+          {
+            "name": "network-ticket",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$",
+              "title": "Network-Ticket"
+            }
+          },
+          {
+            "name": "content-length",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 134217728,
+              "exclusiveMinimum": 0,
+              "title": "Content-Length"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/network/download": {
+      "get": {
+        "summary": "Network Download",
+        "operationId": "network_download_api_v1_network_download_get",
+        "parameters": [
+          {
+            "name": "size",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 134217728,
+              "exclusiveMinimum": 0,
+              "title": "Size"
+            }
+          },
+          {
+            "name": "network-ticket",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$",
+              "title": "Network-Ticket"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/network": {
+      "get": {
+        "summary": "Admin Network",
+        "operationId": "admin_network_api_v1_admin_network_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1740,6 +2092,11 @@
             "minimum": 10.0,
             "title": "Execution Timeout",
             "default": 43200
+          },
+          "diagnostics_enabled": {
+            "type": "boolean",
+            "title": "Diagnostics Enabled",
+            "default": true
           },
           "monitoring_enabled": {
             "type": "boolean",
@@ -1953,6 +2310,27 @@
           "password"
         ],
         "title": "Login"
+      },
+      "NetworkRun": {
+        "properties": {
+          "size": {
+            "type": "integer",
+            "maximum": 268435456.0,
+            "minimum": 1.0,
+            "title": "Size",
+            "default": 16777216
+          },
+          "connections": {
+            "type": "integer",
+            "maximum": 16.0,
+            "minimum": 1.0,
+            "title": "Connections",
+            "default": 1
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "NetworkRun"
       },
       "Password": {
         "properties": {
@@ -2297,6 +2675,20 @@
           "name"
         ],
         "title": "Token"
+      },
+      "UploadPlan": {
+        "properties": {
+          "segment_size": {
+            "type": "integer",
+            "maximum": 134217728.0,
+            "minimum": 4194304.0,
+            "title": "Segment Size",
+            "default": 33554432
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "UploadPlan"
       },
       "User": {
         "properties": {

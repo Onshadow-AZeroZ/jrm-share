@@ -26,6 +26,7 @@ from .capabilities import MODEL_LIMITS, PARAMETERS, validated
 from .common import API, CHUNK, ID, SHA, Input, application, document, event_response, fail, frontend, fsync_dir, rate
 from .db import WORK, migrate, postgres
 from .server_range import byte_range
+from .wire import BUFFER, CONNECTIONS, MAX_SEGMENT, SEGMENT, Slots, write_at
 from .queue import (ACTIVE_GPU, OCCUPIED, TERMINAL, Config, Quotas, allocation, audit, available,
                     cancel_job, current_profile, delete_workspace, grant, increment, jsonb, lock,
                     settings, usage, worker_status, workspace)
@@ -35,6 +36,7 @@ LOG = logging.getLogger("jrmshare.server")
 UPLOAD = ("UPLOAD_AUTHORIZED", "UPLOADING")
 ORIGIN_ID = os.environ.get("JRM_SERVER_ID")
 SYSTEM = {}
+TRANSFERS = Slots()
 
 
 def initialize():
@@ -94,8 +96,9 @@ def maintain(stop):
                         db.execute("UPDATE jobs SET cleanup_error='WORKSPACE_CLEANUP',cleanup_after=%s WHERE id=%s",
                                    (now + 60, row["id"]))
                         continue
+                    db.execute("DELETE FROM upload_sessions WHERE job_id=%s", (row["id"],))
                     if row["state"] in UPLOAD:
-                        db.execute("""UPDATE jobs SET state='WAITING_RESOURCES',seen=0,offset_bytes=0,lease=NULL,
+                        db.execute("""UPDATE jobs SET state='WAITING_RESOURCES',seen=0,offset_bytes=0,lease=NULL,upload_protocol=NULL,
                                    reserved=0,error='UPLOAD_LEASE_EXPIRED',cleanup_error=NULL,cleanup_after=NULL,updated=%s WHERE id=%s""", (now, row["id"]))
                     elif row["state"] != "CLEANED":
                         next_state = "CLEANED" if row["state"] == "ACKNOWLEDGED" else row["state"]
@@ -228,7 +231,9 @@ def info(request: Request):
                 "online": worker["online"], "maintenance": cfg["maintenance"], "message": cfg["message"],
                 "queue": db.execute("SELECT count(*) AS v FROM jobs WHERE state=ANY(%s)",
                                     (list(OCCUPIED) + ["WAITING_RESOURCES"],)).fetchone()["v"],
-                "user": user_view(current), "usage": usage(db, current["id"])}
+                "user": user_view(current), "usage": usage(db, current["id"]),
+                "transfer": {"versions": [1, 2], "max_segment": MAX_SEGMENT, "upload_connections": CONNECTIONS,
+                             "download_connections": CONNECTIONS, "diagnostics": settings(db).get("diagnostics_enabled", True)}}
 
 
 @app.get(API + "/server/capabilities", include_in_schema=False)
@@ -246,7 +251,9 @@ def capabilities(request: Request):
 def me(request: Request):
     with postgres() as db:
         current = user(db, bearer(request, True), True)
-        return {"user": user_view(current), "usage": usage(db, current["id"])}
+        return {"user": user_view(current), "usage": usage(db, current["id"]),
+                "transfer": {"versions": [1, 2], "max_segment": MAX_SEGMENT, "upload_connections": CONNECTIONS,
+                             "download_connections": CONNECTIONS, "diagnostics": settings(db).get("diagnostics_enabled", True)}}
 
 
 @app.post(API + "/jobs", status_code=201)
@@ -368,79 +375,137 @@ def throttle(db, uid, direction, amount, speed, allow_wait):
     return end - now
 
 
-def write_chunk(jid, authorization, offset, payload):
-    started = time.monotonic()
+def open_upload_file(jid):
+    folder = workspace(jid, True)
+    file = folder / "input.video"
+    try:
+        fd = os.open(file, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        return os.open(file, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        fsync_dir(folder)
+        fsync_dir(WORK)
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def verify_upload_inode(jid, fd):
+    if not os.path.samestat(os.fstat(fd), (workspace(jid) / "input.video").stat()):
+        fail(409, "UPLOAD_NOT_AUTHORIZED", "上传工作区已变更")
+
+
+def upload_credit(jid, authorization, uid, count, kind, fd):
     with postgres() as db:
-        lock(db)
-        current = user(db, authorization)
-        row = owned(db, jid, current["id"], True)
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,13))", (uid,))
+        current, row, cfg = live_upload(db, jid, authorization, True)
+        if row["upload_protocol"] != kind:
+            fail(409, "UPLOAD_NOT_AUTHORIZED", "上传会话已失效")
+        if fd is not None:
+            verify_upload_inode(jid, fd)
+        account_data(db, uid, "up", count, current["quotas"])
         now = time.time()
-        if row["state"] not in UPLOAD or row["lease"] <= now or row["cancel"]:
-            fail(409, "UPLOAD_NOT_AUTHORIZED", "上传许可已失效或校验已开始")
-        if offset != row["offset_bytes"]:
-            fail(409, "UPLOAD_OFFSET", "上传偏移已变更，请重新查询")
-        if offset + len(payload) > row["size"]:
-            fail(413, "UPLOAD_SIZE", "分块超过声明大小")
-        cfg = settings(db)
-        if shutil.disk_usage(WORK).free - len(payload) < cfg["minimum_free"]:
-            fail(507, "DISK_LOW", "工作区可用空间不足")
-        quotas = current["quotas"]
-        if not available(quotas, usage(db, current["id"]), "upload_bytes", len(payload)):
-            fail(429, "UPLOAD_QUOTA", "上传流量超过账户配额")
-        delay = throttle(db, current["id"], "up", len(payload), quotas["upload_rate"], False)
-        try:
-            folder = workspace(jid, True)
-            fsync_dir(WORK)
-            fd = os.open(folder / "input.video", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-            with os.fdopen(fd, "r+b", buffering=0) as output:
-                actual = os.fstat(fd).st_size
-                if actual < offset:
-                    fail(409, "WORKSPACE_MISSING", "上传文件缺失，请取消并重新创建任务")
-                output.truncate(offset)
-                output.seek(offset)
-                view_bytes = memoryview(payload)
-                while view_bytes:
-                    wrote = output.write(view_bytes)
-                    if not wrote:
-                        raise OSError("short disk write")
-                    view_bytes = view_bytes[wrote:]
-                os.fsync(fd)
-            fsync_dir(folder)
-        except OSError:
-            fail(507, "DISK_WRITE", "工作区写入失败，可稍后重试")
-        end = offset + len(payload)
-        next_state = "VERIFYING_INPUT" if end == row["size"] else "UPLOADING"
-        db.execute("UPDATE jobs SET offset_bytes=%s,state=%s,lease=%s,updated=%s WHERE id=%s",
-                   (end, next_state, now + cfg["upload_lease"], now, jid))
-        increment(db, current["id"], uploaded=len(payload))
-    if delay:
-        time.sleep(max(0, delay - (time.monotonic() - started)))
-    return {"offset": end, "state": next_state}
+        db.execute("UPDATE jobs SET lease=%s,state='UPLOADING',updated=%s WHERE id=%s",
+                   (now + cfg["upload_lease"], now, jid))
+        speed = current["quotas"]["upload_rate"]
+        return throttle(db, uid, "up", count, speed, True)
 
 
 @app.patch(API + "/jobs/{jid}/upload")
 async def upload(jid: str, request: Request, upload_offset: int = Header(ge=0, le=10**15)):
     authorization = bearer(request, True)
+    content_length = request.headers.get("content-length")
+    declared = int(content_length) if content_length is not None else None
 
-    def preflight():
+    def owner():
         with postgres() as db:
-            row = owned(db, jid, user(db, authorization)["id"])
-            if row["state"] not in UPLOAD or row["lease"] <= time.time():
-                fail(409, "UPLOAD_NOT_AUTHORIZED", "上传许可已失效或校验已开始")
+            current, _, _ = live_upload(db, jid, authorization)
+            return current["id"], current["quotas"]["upload_rate"]
 
-    await run_in_threadpool(preflight)
-    payload = bytearray()
-    try:
-        async with asyncio.timeout(120):
-            async for chunk in request.stream():
-                if len(payload) + len(chunk) > CHUNK:
-                    fail(413, "CHUNK_LIMIT", "单分块不能超过 4 MiB")
-                payload.extend(chunk)
-    except TimeoutError:
-        fail(408, "CHUNK_TIMEOUT", "上传分块超时，请减小分块")
-    if not payload:
-        fail(422, "EMPTY_CHUNK", "上传分块为空")
-    return await run_in_threadpool(write_chunk, jid, authorization, upload_offset, payload)
+    uid, bandwidth = await run_in_threadpool(owner)
+    with TRANSFERS.take(uid, "up", jid, -1) as admitted:
+        if not admitted:
+            fail(429, "RATE_LIMIT", "已有顺序分块正在上传")
+
+        def prepare():
+            with postgres() as db:
+                _, row, cfg = live_upload(db, jid, authorization, True)
+                if row["upload_protocol"] == 2:
+                    fail(409, "UPLOAD_PROTOCOL", "此任务正在使用分段上传")
+                if upload_offset != row["offset_bytes"]:
+                    fail(409, "UPLOAD_OFFSET", "上传偏移已变更，请重新查询")
+                limit = min(CHUNK, row["size"] - upload_offset)
+                if declared is not None and declared > limit:
+                    fail(413, "UPLOAD_SIZE", "分块超过声明大小")
+                if shutil.disk_usage(WORK).free - (declared or limit) < cfg["minimum_free"]:
+                    fail(507, "DISK_LOW", "工作区可用空间不足")
+                db.execute("UPDATE jobs SET upload_protocol=1 WHERE id=%s", (jid,))
+                fd = open_upload_file(jid)
+                try:
+                    if os.fstat(fd).st_size < upload_offset:
+                        fail(409, "WORKSPACE_MISSING", "上传文件缺失，请取消并重新创建任务")
+                    os.ftruncate(fd, upload_offset)
+                except BaseException:
+                    os.close(fd)
+                    raise
+                return fd, limit
+
+        def commit():
+            began = time.monotonic()
+            os.fdatasync(fd)
+            elapsed = time.monotonic() - began
+            with postgres() as db:
+                _, row, cfg = live_upload(db, jid, authorization, True)
+                verify_upload_inode(jid, fd)
+                if row["offset_bytes"] != upload_offset or row["upload_protocol"] != 1:
+                    fail(409, "UPLOAD_OFFSET", "上传偏移已变更")
+                now = time.time()
+                state = "VERIFYING_INPUT" if position == row["size"] else "UPLOADING"
+                db.execute("UPDATE jobs SET offset_bytes=%s,state=%s,lease=%s,updated=%s WHERE id=%s",
+                           (position, state, now + cfg["upload_lease"], now, jid))
+            TRANSFERS.record(uid, "up", jid, 0, elapsed)
+            return {"offset": position, "state": state}
+
+        try:
+            fd, limit = await run_in_threadpool(prepare)
+        except OSError:
+            fail(507, "DISK_WRITE", "工作区写入失败")
+
+        position, pending, last = upload_offset, 0, time.monotonic()
+        async def flush():
+            nonlocal pending, last
+            amount, pending = pending, 0
+            if not amount:
+                return
+            delay = await run_in_threadpool(upload_credit, jid, authorization, uid, amount, 1, fd)
+            TRANSFERS.record(uid, "up", jid, amount)
+            last = time.monotonic()
+            if delay:
+                await asyncio.sleep(delay)
+        try:
+            async for block in stream_blocks(request, declared if declared is not None else limit,
+                                            min(BUFFER, bandwidth) if bandwidth else BUFFER,
+                                            exact=declared is not None):
+                pending += len(block)
+                if bandwidth or time.monotonic() - last >= 3:
+                    await flush()
+                await run_in_threadpool(write_at, fd, block, position)
+                position += len(block)
+            await flush()
+            if position == upload_offset:
+                fail(422, "EMPTY_CHUNK", "上传分块为空")
+            return await run_in_threadpool(commit)
+        except OSError:
+            fail(507, "DISK_WRITE", "工作区写入或同步失败")
+        finally:
+            try:
+                try:
+                    await flush()
+                except Exception:
+                    pass
+            finally:
+                os.close(fd)
 
 
 def result_row(db, jid, authorization):
@@ -501,14 +566,25 @@ def download(jid: str, request: Request):
         return Response(status_code=status, headers=headers, media_type="application/octet-stream")
     with postgres() as db:
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,13))", (uid,))
-        _, live = result_row(db, jid, authorization)
-        quota = user(db, authorization)["quotas"]
+        account, live = result_row(db, jid, authorization)
+        quota = account["quotas"]
         now = time.time()
+        db.execute("SELECT pg_advisory_xact_lock(1908721304)")
+        if account["paused"]:
+            fail(409, "RESULT_UNAVAILABLE", "账户传输已暂停")
+        global_count = db.execute("SELECT coalesce(sum(download_active),0) AS n FROM jobs WHERE download_until>%s",
+                                  (now,)).fetchone()["n"]
+        if global_count >= 64:
+            fail(429, "RATE_LIMIT", "服务器达到并行下载上限")
         if not available(quota, usage(db, uid), "download_bytes", length):
             fail(429, "DOWNLOAD_QUOTA", "下载流量超过账户配额")
+        active_count = db.execute("""SELECT coalesce(sum(download_active),0) AS n FROM jobs
+                                      WHERE user_id=%s AND download_until>%s""", (uid, now)).fetchone()["n"]
+        if active_count >= CONNECTIONS:
+            fail(429, "RATE_LIMIT", "此账户达到并行下载上限")
         if (live["download_until"] or 0) < now:
             db.execute("UPDATE jobs SET download_active=0 WHERE id=%s", (jid,))
-        elif live["download_active"] >= 3:
+        elif live["download_active"] >= CONNECTIONS:
             fail(429, "RATE_LIMIT", "此成果达到并行下载上限")
         db.execute("UPDATE jobs SET download_active=download_active+1,download_until=%s WHERE id=%s",
                    (now + 90, jid))
@@ -518,28 +594,38 @@ def download(jid: str, request: Request):
             with media.regular_at(None, path) as fd:
                 position = start
                 while position <= end:
-                    timer = time.monotonic()
                     bandwidth = quota["download_rate"]
-                    bound = min(CHUNK, bandwidth * 3) if bandwidth else CHUNK
-                    payload = os.pread(fd, min(bound, end - position + 1), position)
-                    if not payload:
-                        return
+                    window = min(CHUNK, end - position + 1)
+                    if bandwidth:
+                        window = min(window, bandwidth, BUFFER)
                     try:
                         with postgres() as db:
                             db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,13))", (uid,))
                             account, _ = result_row(db, jid, authorization)
-                            quotas = account["quotas"]
-                            if not available(quotas, usage(db, uid), "download_bytes", len(payload)):
+                            if account["paused"]:
                                 return
-                            delay = throttle(db, uid, "down", len(payload), quotas["download_rate"], True)
+                            quota.update(account["quotas"])
+                            if quota["download_rate"]:
+                                window = min(window, quota["download_rate"], BUFFER)
+                            if quota["download_bytes"] is not None and not available(
+                                    quota, usage(db, uid), "download_bytes", window):
+                                return
+                            delay = throttle(db, uid, "down", window, quota["download_rate"], True)
                             db.execute("UPDATE jobs SET download_until=%s WHERE id=%s", (time.time() + 90, jid))
-                            increment(db, uid, downloaded=len(payload))
+                            increment(db, uid, downloaded=window)
                     except Exception:
                         return
                     if delay:
-                        time.sleep(max(0, delay - (time.monotonic() - timer)))
-                    yield payload
-                    position += len(payload)
+                        time.sleep(delay)
+                    remaining = window
+                    while remaining:
+                        payload = os.pread(fd, min(BUFFER, remaining), position)
+                        if not payload:
+                            return
+                        yield payload
+                        TRANSFERS.record(uid, "down", jid, len(payload))
+                        position += len(payload)
+                        remaining -= len(payload)
         finally:
             try:
                 with postgres() as db:
@@ -888,3 +974,338 @@ def remove_orphan(jid: str, request: Request):
             fail(507, "WORKSPACE_CLEANUP", "文件系统拒绝清理")
         audit(db, admin["username"], "cleanup.orphan", jid)
     return {"ok": True}
+
+
+class UploadPlan(Input):
+    segment_size: int = Field(default=SEGMENT, ge=CHUNK, le=MAX_SEGMENT)
+
+
+def live_upload(db, jid, authorization, update=False):
+    current = user(db, authorization)
+    row = owned(db, jid, current["id"], update)
+    cfg = settings(db)
+    if (row["state"] not in UPLOAD or row["lease"] <= time.time() or row["cancel"]
+            or not row["reserved"] or current["paused"] or (cfg["maintenance"] and not cfg["drain"])):
+        fail(409, "UPLOAD_NOT_AUTHORIZED", "上传许可已失效或暂停")
+    return current, row, cfg
+
+
+@app.post(API + "/jobs/{jid}/upload/session")
+def upload_session(jid: str, body: UploadPlan, request: Request):
+    with postgres() as db:
+        _, row, _ = live_upload(db, jid, bearer(request, True), True)
+        session = db.execute("SELECT segment_size FROM upload_sessions WHERE job_id=%s", (jid,)).fetchone()
+        if session is None:
+            if row["offset_bytes"] or row["upload_protocol"] == 1:
+                return {"protocol": 1}
+            # A bounded manifest keeps even unusually large jobs cheap to resume.
+            step = max(body.segment_size, (row["size"] + 65535) // 65536)
+            if step > MAX_SEGMENT:
+                return {"protocol": 1}
+            db.execute("INSERT INTO upload_sessions VALUES (%s,%s)", (jid, step))
+            db.execute("UPDATE jobs SET upload_protocol=2 WHERE id=%s", (jid,))
+        else:
+            step = session["segment_size"]
+        completed = db.execute("SELECT idx FROM upload_segments WHERE job_id=%s ORDER BY idx", (jid,)).fetchall()
+        return {"protocol": 2, "segment_size": step, "size": row["size"],
+                "sha256": row["sha"], "committed": [item["idx"] for item in completed]}
+
+
+def account_data(db, uid, direction, count, quotas):
+    key = "upload_bytes" if direction == "up" else "download_bytes"
+    if quotas.get(key) is not None and not available(quotas, usage(db, uid), key, count):
+        fail(429, "UPLOAD_QUOTA" if direction == "up" else "DOWNLOAD_QUOTA", "传输流量超过账户配额")
+    increment(db, uid, **{"uploaded" if direction == "up" else "downloaded": count})
+
+
+async def stream_blocks(request, size, block_size=BUFFER, exact=True):
+    source = request.stream().__aiter__()
+    received = 0
+    while True:
+        try:
+            block = await asyncio.wait_for(anext(source), timeout=60)
+        except StopAsyncIteration:
+            break
+        except TimeoutError:
+            fail(408, "CHUNK_TIMEOUT", "连接 60 秒内未收到上传数据")
+        received += len(block)
+        if received > size:
+            fail(413, "UPLOAD_SIZE", "请求超出声明的长度")
+        if block:
+            for offset in range(0, len(block), block_size):
+                yield memoryview(block)[offset:offset + block_size]
+    if exact and received != size:
+        fail(422, "SEGMENT_LENGTH", "实际长度与声明长度不一致")
+
+
+@app.put(API + "/jobs/{jid}/upload/segments/{idx}")
+async def upload_segment(jid: str, idx: int, request: Request,
+                         content_length: int = Header(ge=1, le=MAX_SEGMENT),
+                         segment_sha256: str = Header(pattern=SHA)):
+    authorization = bearer(request, True)
+
+    def prepare():
+        with postgres() as db:
+            current, row, _ = live_upload(db, jid, authorization)
+            session = db.execute("SELECT segment_size FROM upload_sessions WHERE job_id=%s", (jid,)).fetchone()
+            if not session or not 0 <= idx < (row["size"] + session["segment_size"] - 1) // session["segment_size"]:
+                fail(404, "SEGMENT_RANGE", "分段不存在")
+            start = idx * session["segment_size"]
+            if min(session["segment_size"], row["size"] - start) != content_length:
+                fail(422, "SEGMENT_LENGTH", "分段长度无效")
+            return current["id"], start, current["quotas"]["upload_rate"]
+
+    uid, start, bandwidth = await run_in_threadpool(prepare)
+    with TRANSFERS.take(uid, "up", jid, idx) as admitted:
+        if not admitted:
+            fail(429, "RATE_LIMIT", "分段已在上传或达到连接上限")
+
+        def open_input():
+            with postgres() as db:
+                _, row, cfg = live_upload(db, jid, authorization, True)
+                if row["upload_protocol"] != 2 or not db.execute(
+                        "SELECT 1 FROM upload_sessions WHERE job_id=%s", (jid,)).fetchone():
+                    fail(409, "UPLOAD_NOT_AUTHORIZED", "上传会话已失效")
+                old = db.execute("SELECT sha FROM upload_segments WHERE job_id=%s AND idx=%s", (jid, idx)).fetchone()
+                if old:
+                    if old["sha"] != segment_sha256:
+                        fail(409, "SEGMENT_CONFLICT", "已确认分段的校验值不一致")
+                    return None
+                if shutil.disk_usage(WORK).free - content_length < cfg["minimum_free"]:
+                    fail(507, "DISK_LOW", "工作区可用空间不足")
+                return open_upload_file(jid)
+
+        def commit(fd):
+            started = time.monotonic()
+            os.fdatasync(fd)
+            elapsed = time.monotonic() - started
+            with postgres() as db:
+                _, row, cfg = live_upload(db, jid, authorization, True)
+                # A canceled or expired session can be cleaned and re-granted. Never
+                # publish a checkpoint for an unlinked file from the previous grant.
+                verify_upload_inode(jid, fd)
+                db.execute("INSERT INTO upload_segments VALUES (%s,%s,%s,%s,%s)",
+                           (jid, idx, content_length, segment_sha256, time.time()))
+                total = row["offset_bytes"] + content_length
+                db.execute("UPDATE jobs SET offset_bytes=%s,updated=%s,lease=%s WHERE id=%s",
+                           (total, time.time(), time.time() + cfg["upload_lease"], jid))
+            TRANSFERS.record(uid, "up", jid, 0, elapsed)
+
+        try:
+            fd = await run_in_threadpool(open_input)
+        except OSError:
+            fail(507, "DISK_WRITE", "工作区写入失败")
+        pending = 0
+        def renew(count):
+            return upload_credit(jid, authorization, uid, count, 2, fd)
+
+        try:
+            sha = hashlib.sha256()
+            position, last = start, time.monotonic()
+            async for block in stream_blocks(request, content_length, min(BUFFER, bandwidth) if bandwidth else BUFFER):
+                pending += len(block)
+                if bandwidth or pending >= 4 * CHUNK or time.monotonic() - last >= 3:
+                    # A limited account receives smaller writes. The sleeping client
+                    # holds no transaction or row lock.
+                    amount, pending = pending, 0
+                    delay = await run_in_threadpool(renew, amount)
+                    TRANSFERS.record(uid, "up", jid, amount)
+                    last = time.monotonic()
+                    if delay:
+                        await asyncio.sleep(delay)
+                sha.update(block)
+                if fd is not None:
+                    await run_in_threadpool(write_at, fd, block, position)
+                position += len(block)
+            if pending:
+                amount, pending = pending, 0
+                await run_in_threadpool(renew, amount)
+                TRANSFERS.record(uid, "up", jid, amount)
+            if sha.hexdigest() != segment_sha256:
+                fail(422, "SEGMENT_HASH", "上传分段校验失败")
+            if fd is not None:
+                await run_in_threadpool(commit, fd)
+        except OSError:
+            fail(507, "DISK_WRITE", "工作区写入或同步失败")
+        finally:
+            try:
+                if pending:
+                    # Count the tail received before a disconnect. It was never made durable.
+                    try:
+                        await run_in_threadpool(renew, pending)
+                    except Exception:
+                        pass
+            finally:
+                if fd is not None:
+                    os.close(fd)
+        return {"committed": idx}
+
+
+@app.post(API + "/jobs/{jid}/upload/complete")
+def complete_upload(jid: str, request: Request):
+    authorization = bearer(request, True)
+    with postgres() as db:
+        current = user(db, authorization)
+        row = owned(db, jid, current["id"], True)
+        if row["offset_bytes"] == row["size"] and row["state"] not in (*UPLOAD, "WAITING_RESOURCES"):
+            return {"state": row["state"]}
+        _, row, _ = live_upload(db, jid, authorization)
+        session = db.execute("SELECT segment_size FROM upload_sessions WHERE job_id=%s", (jid,)).fetchone()
+        if not session:
+            fail(409, "UPLOAD_OFFSET", "分段会话不存在")
+        counts = db.execute("SELECT count(*) AS n,coalesce(sum(length),0) AS size FROM upload_segments WHERE job_id=%s",
+                            (jid,)).fetchone()
+        if (counts["n"] != (row["size"] + session["segment_size"] - 1) // session["segment_size"]
+                or counts["size"] != row["size"] or row["offset_bytes"] != row["size"]):
+            fail(409, "UPLOAD_OFFSET", "仍有分段未确认")
+        # The existing Worker verifies length and whole-file SHA-256 before QUEUED.
+        db.execute("UPDATE jobs SET state='VERIFYING_INPUT',updated=%s WHERE id=%s", (time.time(), jid))
+    return {"state": "VERIFYING_INPUT"}
+
+
+class NetworkRun(Input):
+    size: int = Field(16 * 2**20, ge=1, le=2 * MAX_SEGMENT)
+    connections: int = Field(1, ge=1, le=CONNECTIONS)
+
+
+NETWORK = {}
+NETWORK_LOCK = threading.Lock()
+NETWORK_BLOCK = os.urandom(BUFFER)
+
+
+def network_namespace():
+    try:
+        return Path("/proc/sys/net/ipv4/tcp_congestion_control").read_text().strip()
+    except OSError:
+        return None
+
+
+def network_user(db, authorization):
+    current = user(db, authorization)
+    if current["paused"] or not settings(db)["diagnostics_enabled"]:
+        fail(403, "DIAGNOSTICS_DISABLED", "此账户的网络测速不可用")
+    return current
+
+
+@app.post(API + "/network")
+def create_network_run(body: NetworkRun, request: Request):
+    with postgres() as db:
+        uid = network_user(db, bearer(request, True))["id"]
+    now = time.monotonic()
+    with NETWORK_LOCK:
+        for key, run in list(NETWORK.items()):
+            if run["expires"] <= now:
+                NETWORK.pop(key)
+        if len(NETWORK) >= 64 or any(r["uid"] == uid for r in NETWORK.values()):
+            fail(429, "DIAGNOSTICS_RATE", "测速频率过高，请稍后再试")
+        ticket = uuid.uuid4().hex
+        NETWORK[ticket] = {"uid": uid, "expires": now + 300, "cancelled": False,
+                           "limit": body.connections, "up": body.size, "down": body.size}
+    return {"ticket": ticket, "namespace_congestion": network_namespace()}
+
+
+@app.delete(API + "/network/{ticket}")
+def stop_network_run(ticket: str, request: Request):
+    with postgres() as db:
+        uid = user(db, bearer(request, True))["id"]
+    with NETWORK_LOCK:
+        run = NETWORK.get(ticket)
+        if run and run["uid"] == uid:
+            run["cancelled"] = True
+            run["expires"] = min(run["expires"], time.monotonic() + 10)
+    return {"ok": True}
+
+
+@app.get(API + "/network")
+def network_latency(request: Request):
+    with postgres() as db:
+        network_user(db, bearer(request, True))
+    return {"namespace_congestion": network_namespace()}
+
+
+def network_credit(ticket, direction, length, authorization, *, initial):
+    with postgres() as db:
+        current = network_user(db, authorization)
+        uid = current["id"]
+        with NETWORK_LOCK:
+            run = NETWORK.get(ticket)
+            if not run or run["uid"] != uid or run["cancelled"] or time.monotonic() >= run["expires"]:
+                fail(409, "DIAGNOSTICS_EXPIRED", "测速已取消或超时")
+            if initial:
+                if length > run[direction]:
+                    fail(429, "DIAGNOSTICS_BUDGET", "超过本次测速的流量上限")
+                run[direction] -= length
+                return uid, run["limit"], current["quotas"]["upload_rate" if direction == "up" else "download_rate"]
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,13))", (uid,))
+        account_data(db, uid, direction, length, current["quotas"])
+        speed = current["quotas"]["upload_rate" if direction == "up" else "download_rate"]
+        return throttle(db, uid, direction, length, speed, True)
+
+
+@app.put(API + "/network/upload")
+async def network_upload(request: Request, network_ticket: str = Header(pattern=r"^[a-f0-9]{32}$"),
+                         content_length: int = Header(gt=0, le=MAX_SEGMENT)):
+    authorization = bearer(request, True)
+    uid, limit, speed = await run_in_threadpool(
+        lambda: network_credit(network_ticket, "up", content_length, authorization, initial=True))
+    with TRANSFERS.take(uid, "diag-up", network_ticket, uuid.uuid4().hex, limit) as admitted:
+        if not admitted:
+            fail(429, "RATE_LIMIT", "超过测速并发限制")
+        pending = 0
+
+        async def credit(amount):
+            delay = await run_in_threadpool(
+                lambda: network_credit(network_ticket, "up", amount, authorization, initial=False))
+            TRANSFERS.record(uid, "diag-up", network_ticket, amount)
+            if delay:
+                await asyncio.sleep(delay)
+
+        try:
+            async for block in stream_blocks(request, content_length, min(BUFFER, speed) if speed else BUFFER):
+                pending += len(block)
+                if speed or pending >= CHUNK:
+                    amount, pending = pending, 0
+                    await credit(amount)
+        finally:
+            if pending:
+                await credit(pending)
+    return {"received": content_length}
+
+
+@app.get(API + "/network/download")
+def network_download(request: Request, size: int = Query(gt=0, le=MAX_SEGMENT),
+                     network_ticket: str = Header(pattern=r"^[a-f0-9]{32}$")):
+    authorization = bearer(request, True)
+    uid, limit, speed = network_credit(network_ticket, "down", size, authorization, initial=True)
+
+    def content():
+        with TRANSFERS.take(uid, "diag-down", network_ticket, uuid.uuid4().hex, limit) as admitted:
+            if not admitted:
+                return
+            remaining = size
+            while remaining:
+                window = min(remaining, CHUNK, speed or CHUNK)
+                try:
+                    delay = network_credit(network_ticket, "down", window, authorization, initial=False)
+                except Exception:
+                    return
+                if delay:
+                    time.sleep(delay)
+                for offset in range(0, window, BUFFER):
+                    block = NETWORK_BLOCK[:min(BUFFER, window-offset)]
+                    yield block
+                    TRANSFERS.record(uid, "diag-down", network_ticket, len(block))
+                remaining -= window
+
+    return StreamingResponse(content(), media_type="application/octet-stream", headers={"Content-Length": str(size)})
+
+
+@app.get(ADMIN + "/network")
+def admin_network(request: Request):
+    with sessions.authenticated(request) as (db, _):
+        limits = db.execute("""SELECT id,name,quotas->'upload_rate' AS upload_rate,quotas->'download_rate' AS download_rate
+                              FROM users WHERE enabled ORDER BY last_seen DESC NULLS LAST LIMIT 100""").fetchall()
+        downloads = db.execute("""SELECT id,user_id,download_active FROM jobs
+                                 WHERE download_active>0 AND download_until>%s LIMIT 64""", (time.time(),)).fetchall()
+    return {**TRANSFERS.report(), "limits": limits, "downloads": downloads,
+            "namespace_congestion": network_namespace(), "socket_congestion": None}
