@@ -40,6 +40,48 @@ class CapabilityTests(unittest.TestCase):
         self.assertIsNone(capabilities.progress("Token from an unexpected child message"))
         self.assertEqual(capabilities.progress("52%|████ | 52/100 [00:10<00:09, 4.0it/s]")["eta"], 12)
 
+    def test_models_and_overrides(self):
+        flags = self.flags | {flag for key, field in capabilities.PARAMETERS.items()
+                              for flag in field.get("flags", ["--" + key])}
+        raw = capabilities.profile(capabilities.VERSION, flags)
+        model = capabilities.MODEL
+        for name in ["basicvsrpp", *capabilities.LTX]:
+            quotas = {"models": [name], "secondary_models": [], "upscale_models": ["span"]}
+            profile = capabilities.restrict(raw, defaults={model: "basicvsrpp"}, quotas=quotas)
+            self.assertEqual(profile["parameters"][model]["options"], [name])
+            self.assertNotIn("ltx-auto-split", profile["parameters"])
+            params = capabilities.validated(profile, {}, quotas)
+            args = capabilities.command("jasna", "w", "s", "o", profile, params, raw)
+            self.assertEqual(args[args.index("--restoration-model-name") + 1], name)
+            with self.assertRaises(ValueError):
+                capabilities.validated(profile, params, {"models": []})
+            with self.assertRaises(ValueError):
+                capabilities.validated(profile, {"upscale": "realplksr"})
+        base = {model: "ltx", "ltx-overlap": 25, "ltx-seed": 0}
+        self.assertEqual(capabilities.merge_params(raw, base, {model: "basicvsrpp"}), {model: "basicvsrpp"})
+        self.assertIsNone(capabilities.restrict(raw, quotas={"models": []}))
+        self.assertEqual(len(raw["parameters"][model]["options"]), 6)
+
+    def test_model_constraints(self):
+        flags = self.flags | {flag for key, field in capabilities.PARAMETERS.items()
+                              for flag in field.get("flags", ["--" + key])}
+        raw = capabilities.profile(capabilities.VERSION, flags)
+        ltx = {"restoration-model-name": "ltx"}
+        for invalid in ({"ltx-overlap": 17}, ltx | {"ltx-overlap": 18}, ltx | {"compile-basicvsrpp": False},
+                        {"max-clip-size": 50, "temporal-overlap": 25}, {"fmp4": True},
+                        {"segments": "30-10"}, {"segments": "0-10", "frame-generation": "2x"},
+                        {"encoder-settings": "command=foo"}, {"upscale-strength": 1}, {"ltx-seed": -1}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                capabilities.validated(raw, invalid)
+        with self.assertRaises(ValueError):
+            capabilities.validated(raw, ltx | {"ltx-auto-split": 12}, {"models": ["ltx"]})
+        valid = ltx | {"ltx-seed": 0, "ltx-overlap": 49, "ltx-vae-decoder": "max", "ltx-large-canvas": False,
+                       "upscale": "span", "upscale-height": 1440, "codec": "av1", "cq": 62,
+                       "encoder-settings": "rc-lookahead=32,bf=4", "segments": "10-25,01:10-01:30.5"}
+        args = capabilities.command("jasna", "w", "s", "o", raw, capabilities.validated(raw, valid), raw)
+        self.assertIn("--no-ltx-large-canvas", args)
+        self.assertEqual(args[args.index("--ltx-seed") + 1], "0")
+
 
 class StorageTests(unittest.TestCase):
     def test_http_range(self):

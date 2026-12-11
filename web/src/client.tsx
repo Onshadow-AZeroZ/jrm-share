@@ -5,7 +5,7 @@ import { ArrowDownToLine, Check, ChevronRight, CirclePlay, Clapperboard, Film, F
 import { api, bytes, date, duration, phases, prefix, query } from "./api";
 import type { Params, Row } from "./api";
 import { Alert, Busy, Empty, ErrorText, Field, Header, Modal, Paging, Panel, Parameters, PasswordForm, Status,
-  useAction, useLoad } from "./ui";
+  applicableOverrides, useAction, useLoad } from "./ui";
 import type { Profile } from "./ui";
 
 type FileEntry = { kind: string; name: string; path: string; size?: number; extension?: string; processing?: string; modified?: number };
@@ -168,8 +168,26 @@ function NewBatch({ choices, copied, done }: { choices: FileSelection[]; copied:
   const [name, setName] = useState("处理 " + choices.length + " 项");
   const [over, setOver] = useState<number | null>(null);
   const a = useAction();
-  const conn = servers.data.find(s => s.id === server) ?? servers.data[0];
+  const selected = servers.data.find(s => s.id === server) ?? servers.data[0];
+  const [conn, setConnection] = useState<Row | null>(null);
+  const [connectionError, setConnectionError] = useState("");
+  useEffect(() => {
+    let active = true;
+    setConnection(null);
+    setConnectionError("");
+    if (selected) {
+      api<Row>("/connections/" + selected.id + "/test", "POST").then(row => {
+        if (active) setConnection(row);
+      }).catch(error => { if (active) setConnectionError(error.message); });
+    }
+    return () => { active = false; };
+  }, [selected?.id]);
   const profile: Profile | undefined = conn?.capabilities?.profile;
+  function changeParams(next: Params) {
+    setParams(next);
+    if (profile) setItems(previous => previous.map(item => Object.keys(item.override).length
+      ? { ...item, override: applicableOverrides(profile, next, item.override) } : item));
+  }
   function changeServer(id: string) { setServer(id); setParams({}); setItems(items.map(i => ({ ...i, override: {} }))); setOver(null); }
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -180,20 +198,20 @@ function NewBatch({ choices, copied, done }: { choices: FileSelection[]; copied:
     });
   }
   return <form className="stack" onSubmit={submit}>
-    <Alert error={a.error || servers.error || presets.error} notice={a.notice} />
+    <Alert error={a.error || servers.error || presets.error || connectionError} notice={a.notice} />
     <div className="form-grid">
       <Field label="批次名称"><input value={name} maxLength={100} required onChange={e => setName(e.target.value)} /></Field>
-      <Field label="处理服务器"><select value={conn?.id ?? ""} onChange={e => changeServer(e.target.value)}>
+      <Field label="处理服务器"><select value={selected?.id ?? ""} onChange={e => changeServer(e.target.value)}>
         {!servers.data.length && <option value="">请先配置服务器</option>}
         {servers.data.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
       </select></Field>
     </div>
-    {profile ? <>
+    {selected && !conn && !connectionError ? <Busy /> : profile ? <>
       <div className="toolbar compact">
         <select aria-label="参数预设" value={target} onChange={e => {
           const id = e.target.value; setTarget(id);
           const p = presets.data.find(x => x.id === id);
-          setPresetName(p?.name ?? ""); setParams(p?.params ?? {});
+          setPresetName(p?.name ?? ""); changeParams(p?.params ?? {});
         }}><option value="">服务器默认参数</option>{presets.data.filter(p => p.capability === profile.version).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
         <input aria-label="预设名称" placeholder="预设名称" value={presetName} onChange={e => setPresetName(e.target.value)} />
         <button type="button" disabled={!presetName.trim() || a.working} onClick={() => void a.act(async () => {
@@ -206,13 +224,13 @@ function NewBatch({ choices, copied, done }: { choices: FileSelection[]; copied:
         }, "已复制预设")}>复制</button>
         <button type="button" onClick={() => void a.act(async () => { await api("/presets/" + target, "DELETE"); setTarget(""); await presets.reload(); }, "已删除预设")}>删除</button></>}
       </div>
-      <Parameters profile={profile} values={params} set={setParams} />
+      <Parameters profile={profile} values={params} set={changeParams} />
       <details><summary>逐视频覆盖 · {items.length} 项</summary>
         <div className="stack">{items.map((file, idx) => <div className="record" key={selectionKey(file.root_id, file.path)}>
           <span className="path">{file.path}{file.recursive ? "（含子目录）" : ""}</span>
           {!file.recursive && <button type="button" onClick={() => setOver(over === idx ? null : idx)}><SlidersHorizontal size={15} />{Object.keys(file.override).length ? "编辑覆盖" : "覆盖参数"}</button>}
         </div>)}
-        {over !== null && <Parameters profile={profile} values={items[over].override} set={override =>
+        {over !== null && <Parameters profile={profile} inherited={params} values={items[over].override} set={override =>
           setItems(items.map((item, idx) => idx === over ? { ...item, override } : item))} />}</div>
       </details>
     </> : <Empty>服务器还没有可用的能力定义。请打开服务器页面测试连接。</Empty>}

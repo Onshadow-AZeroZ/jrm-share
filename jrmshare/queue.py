@@ -32,6 +32,10 @@ class Quotas(Input):
     download_rate: int | None = Field(None, ge=1024, le=10**10)
     features: list[str] | None = Field(None, max_length=30)
     models: list[str] | None = Field(None, max_length=30)
+    detection_models: list[str] | None = Field(None, max_length=30)
+    secondary_models: list[str] | None = Field(None, max_length=30)
+    upscale_models: list[str] | None = Field(None, max_length=30)
+    frame_models: list[str] | None = Field(None, max_length=30)
 
 
 class Config(Input):
@@ -191,14 +195,8 @@ def worker_status(db):
     return dict(row["data"], online=row["heartbeat"] >= time.time() - 30, heartbeat=row["heartbeat"])
 
 
-def current_profile(db, cfg=None):
-    from .capabilities import profile
-    worker = worker_status(db)
-    raw = worker.get("profile")
-    if not raw:
-        return None
+def current_profile(db, cfg=None, quotas=None):
+    from .capabilities import restrict
+    raw = worker_status(db).get("profile")
     cfg = cfg or settings(db)
-    flags = {"--input", "--output"} | {flag for k, v in raw["parameters"].items() for flag in v.get("flags", ["--" + k])}
-    if raw["work_arg"]:
-        flags.add("--working-directory")
-    return profile(raw["jasna"], flags, cfg["enabled_parameters"], cfg["defaults"])
+    return restrict(raw, cfg["enabled_parameters"], cfg["defaults"], quotas)

@@ -8,7 +8,7 @@ JRM Share（Jasna Remote Manager Share）把本地视频管理和远程单 GPU �
 
 ### GPU 服务端
 
-镜像为 `registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:standalone-1.2.0`。私有仓库需要在容器管理器里登录。该镜像包含 API、Worker、PostgreSQL 和 HTTPS 网关。宿主机需要 Linux AMD64、NVIDIA Container Toolkit、已激活的 Jasna v0.12.3 和模型。容器管理器需能把 NVIDIA GPU 分配给容器。
+镜像为 `registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:standalone-1.3.0`。私有仓库需要在容器管理器里登录。该镜像包含 API、Worker、PostgreSQL 和 HTTPS 网关。宿主机需要 Linux AMD64、NVIDIA Container Toolkit、已激活的 Jasna v0.12.3 和模型。容器管理器需能把 NVIDIA GPU 分配给容器。
 
 | 设置 | 填写内容 |
 | --- | --- |
@@ -25,7 +25,7 @@ JRM Share（Jasna Remote Manager Share）把本地视频管理和远程单 GPU �
 
 ### 客户端
 
-在 Container Manager 拉取 `azeroz/jrm-client:1.2.1`（AMD64），然后创建容器。也可以使用阿里云镜像 `registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share:1.2.1`。
+在 Container Manager 拉取 `azeroz/jrm-client:1.3.0`（AMD64），然后创建容器。也可以使用阿里云镜像 `registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share:1.3.0`。
 
 | 设置 | 填写内容 |
 | --- | --- |

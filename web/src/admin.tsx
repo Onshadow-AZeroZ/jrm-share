@@ -125,16 +125,16 @@ function localDate(seconds: number | null | undefined) {
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0,16);
 }
 function UserForm({ row, done }: { row?: Row; done: () => Promise<void> }) {
+  const catalog = useLoad<Record<string, {label: string; options: string[]}>>("/model-options", {});
+  const [limits, setLimits] = useState<Record<string, string[] | null>>(row?.quotas ?? {});
   const a = useAction();
   return <form className="stack" onSubmit={e => {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const expectDate = String(f.get("expires") ?? "");
     const quotas: Record<string, unknown> = Object.fromEntries(Object.keys(quotaLabels).map(k => [k, f.get(k) ? Number(f.get(k)) : null]));
-    for (const key of ["features", "models"]) {
-      const text = String(f.get(key) ?? "").trim();
-      quotas[key] = f.get(key + "_enforce") ? text.split(",").map(s => s.trim()).filter(Boolean) : null;
-    }
+    quotas.features = f.get("features_enforce") ? String(f.get("features") ?? "").split(",").map(s => s.trim()).filter(Boolean) : null;
+    for (const key of Object.keys(catalog.data)) quotas[key] = limits[key] ?? null;
     void a.act(async () => {
       await api(row ? "/users/" + row.id : "/users", row ? "PUT" : "POST", { name: f.get("name"), note: f.get("note"),
         expires: expectDate ? new Date(expectDate).getTime()/1000 : null, priority: Number(f.get("priority")),
@@ -154,12 +154,27 @@ function UserForm({ row, done }: { row?: Row; done: () => Promise<void> }) {
     <details><summary>资源配额和处理权限</summary><div className="form-grid">
       {Object.entries(quotaLabels).map(([k, label]) => <Field key={k} label={label}><input type="number" name={k} min={k.endsWith("_rate") ? 1024 : 1}
         placeholder="不限" defaultValue={row?.quotas?.[k] ?? ""}/></Field>)}
-      {[["features","允许的功能","restoration"], ["models","允许的模型","basicvsrpp"]].map(([key,label,example]) => <div key={key}>
-        <Field label={label}><input name={key} defaultValue={row?.quotas?.[key]?.join(", ")} placeholder={example}/></Field>
-        <label className="check"><input type="checkbox" name={key + "_enforce"} defaultChecked={row?.quotas?.[key] != null}/>启用允许列表</label>
-      </div>)}
+      <div>
+        <Field label="允许的功能"><input name="features" defaultValue={row?.quotas?.features?.join(", ")} placeholder="restoration"/></Field>
+        <label className="check"><input type="checkbox" name="features_enforce" defaultChecked={row?.quotas?.features != null}/>启用功能允许列表</label>
+      </div>
     </div></details>
-    <button className="primary" disabled={a.working}>保存用户</button>
+    <h3>模型权限</h3>
+    <Alert error={catalog.error}/>
+    {catalog.loading ? <Busy /> : Object.entries(catalog.data).map(([key, group]) => {
+      const selected = limits[key];
+      return <fieldset key={key}><legend>{group.label}</legend>
+        <label className="check"><input type="checkbox" checked={selected == null}
+          onChange={e => setLimits({...limits, [key]: e.target.checked ? null : group.options})}/>允许全部（含新增）</label>
+        <div className="form-grid">{group.options.map(model => <label key={model} className="check">
+          <input type="checkbox" checked={selected == null || selected.includes(model)} onChange={e => {
+            const allowed = new Set(selected ?? group.options);
+            if (e.target.checked) allowed.add(model); else allowed.delete(model);
+            setLimits({...limits, [key]: [...allowed]});
+          }}/>{model}</label>)}</div>
+      </fieldset>;
+    })}
+    <button className="primary" disabled={a.working || catalog.loading || !!catalog.error}>保存用户</button>
   </form>;
 }
 
@@ -238,7 +253,7 @@ export function UsersPage() {
 const checkNames: Record<string, string> = {
   binary: "Jasna 可执行文件", starts: "Jasna 启动", activation: "激活状态", ffmpeg: "FFmpeg",
   ffprobe: "FFprobe", gpu: "GPU 设备", cuda_driver_version: "驱动支持的 CUDA 版本",
-  nvenc_listed: "FFmpeg 列出 NVENC 编码器", nvenc_sample: "NVENC 示例编码", workspace: "工作区写入", model: "模型加载",
+  nvenc_listed: "FFmpeg 列出 NVENC 编码器", nvenc_sample: "NVENC 示例编码", workspace: "工作区写入", model: "模型权重",
 };
 export function Environment() {
   const data = useLoad<Row | null>("/overview", null, 5000);
@@ -264,7 +279,7 @@ export function Environment() {
           <p className="muted">Jasna {data.data.capability.jasna} · {data.data.capability.version}</p>
           {Object.entries(data.data.capability.parameters as Record<string, any>).map(([key, f]) => <div className="record" key={key}>
             <span><strong>{f.label}</strong><small>{key}</small></span>
-            <span>{f.options?.join(" / ") ?? (f.type === "boolean" ? "启用 / 关闭" : `${f.min}–${f.max}`)}</span>
+            <span>{f.options?.join(" / ") ?? (f.type === "boolean" ? "启用 / 关闭" : f.type === "text" ? "文本" : `${f.min}–${f.max}`)}</span>
           </div>)}
           <a className="button" href="#settings">在系统设置中修改</a>
         </div>}

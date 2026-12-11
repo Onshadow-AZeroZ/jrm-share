@@ -1,7 +1,7 @@
 name: jrm-share-client
 services:
   client:
-    image: ${JRM_CLIENT_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share:1.2.1}
+    image: ${JRM_CLIENT_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share:1.3.0}
     restart: unless-stopped
     user: "10001:10001"
     read_only: true

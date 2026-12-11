@@ -81,8 +81,23 @@ def main():
         with manual(a_token["token"]) as alpha, manual(b_token["token"]) as bravo:
             checked(alpha.get("admin/overview"), 401)
             p = wait(lambda: checked(alpha.get("capabilities"))["profile"])
+            models = checked(admin.get("model-options"))["models"]["options"]
+            assert len(models) == 6 and p["parameters"]["restoration-model-name"]["options"] == models
+            limited = {"name": "bravo", "quotas": {"models": ["ltx-4step"], "upscale_models": []}}
+            checked(admin.put(f"users/{user_b['id']}", json=limited))
+            restricted = checked(bravo.get("capabilities"))["profile"]
+            assert restricted["parameters"]["restoration-model-name"]["options"] == ["ltx-4step"]
+            assert restricted["parameters"]["upscale"]["options"] == ["none"]
+            assert "ltx-auto-split" not in restricted["parameters"]
             create = {"name": ff.name, "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest(),
                       "capability": p["version"], "params": {"codec": "h264", "output-container": "mp4"}}
+            checked(bravo.post("jobs", headers={"Idempotency-Key": uuid.uuid4().hex}, json=create), 409)
+            checked(bravo.post("jobs", headers={"Idempotency-Key": uuid.uuid4().hex},
+                               json=dict(create, capability=restricted["version"],
+                                         params={"restoration-model-name": "basicvsrpp"})), 422)
+            bravo_create = dict(create, capability=restricted["version"],
+                                params=dict(create["params"], **{"ltx-overlap": 33, "ltx-seed": 0,
+                                                                  "ltx-large-canvas": False}))
             checked(alpha.post("jobs", headers={"Idempotency-Key": uuid.uuid4().hex},
                                json=dict(create, params={"working-directory": "/tmp"})), 422)
             checked(alpha.post("jobs", headers={"Idempotency-Key": uuid.uuid4().hex},
@@ -91,7 +106,7 @@ def main():
             key_b = uuid.uuid4().hex
             with concurrent.futures.ThreadPoolExecutor(2) as pool:
                 alpha_future = pool.submit(alpha.post, "jobs", headers={"Idempotency-Key": key}, json=create)
-                bravo_future = pool.submit(bravo.post, "jobs", headers={"Idempotency-Key": key_b}, json=create)
+                bravo_future = pool.submit(bravo.post, "jobs", headers={"Idempotency-Key": key_b}, json=bravo_create)
                 job_a = checked(alpha_future.result())
                 job_b = checked(bravo_future.result())
             jid = job_a["id"]

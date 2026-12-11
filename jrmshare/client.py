@@ -19,7 +19,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import media, preview, replacement, transfer
 from .auth import Sessions
-from .capabilities import validated
+from .capabilities import merge_params, validated
 from .common import API, CHUNK, ID, Input, application, document, event_response, fail, frontend
 from .db import DATA, local, migrate
 from .server_range import byte_range
@@ -541,7 +541,7 @@ def add_batch(body: Batch, request: Request):
         created, bid = time.time(), uuid.uuid4().hex
         try:
             validated(profile, body.params, capability.get("quotas"))
-            rows = [(rid, path, source, validated(profile, dict(body.params, **override), capability.get("quotas")))
+            rows = [(rid, path, source, validated(profile, merge_params(profile, body.params, override), capability.get("quotas")))
                     for (rid, path), (source, override) in choices.items()]
         except (ValueError, TypeError) as exc:
             fail(422, "PARAMETERS", str(exc))

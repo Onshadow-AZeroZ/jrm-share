@@ -37,6 +37,12 @@ docker compose -f deploy/server/compose.yaml up -d --build
 docker compose -f deploy/server/compose.yaml logs server
 ```
 
+## 用户模型权限
+
+在「用户管理」创建或编辑账户，按修复、检测、二次修复、整片放大和补帧分组勾选模型。「允许全部」也包含将来新增的模型。修复或检测一项都没选时，用户无法提交任务。其他分组可以关闭处理。LTX 自动分配同时需要所选 LTX 模型和 BasicVSR++ 权限。
+
+默认开放当前 Jasna 支持的全部视频处理参数。「系统设置」中的启用参数留空即可。已配置的参数限制和用户允许列表会继续生效。用户只能选择自己有权使用的模型，提交和排队执行前都会校验权限。升级后在「Jasna 环境」点击「检查环境」，核对 GPU、版本和权重。权重文件存在仅表明已发现文件，实际推理还取决于授权、运行库及可用显存。
+
 ## 日常管理
 
 - 在「系统设置」开启或关闭主机指标采集，并设置 CPU、内存和网络采样间隔。GPU、Worker 和任务状态继续用于运行状态与调度。
@@ -49,17 +55,17 @@ docker compose -f deploy/server/compose.yaml logs server
 ## 构建与发布
 
 ```bash
-JRM_VERSION=1.1.0 ./scripts/images.sh build all
+JRM_VERSION=1.3.0 ./scripts/images.sh build all
 JRM_CLIENT_PLATFORMS=linux/arm64 JRM_IMAGE_PREFIX=validation/ ./scripts/images.sh build client
 ```
 
 推送时先登录指定的 ACR。用户名及密码可通过 Actions Secrets 或 Docker 凭据助手提供，避免在命令行中写入明文密码。
 
 ```bash
-ACR_REGISTRY=registry.cn-hangzhou.aliyuncs.com ACR_NAMESPACE=test_lib JRM_VERSION=1.1.0 \
+ACR_REGISTRY=registry.cn-hangzhou.aliyuncs.com ACR_NAMESPACE=test_lib JRM_VERSION=1.3.0 \
   ./scripts/images.sh publish all
 ```
 
-`publish` 默认推送客户端 amd64 和 arm64，Server、Worker 和单容器服务端推送 amd64。单容器标签为 `jrm-share-server:standalone-版本`。Client 版本标签为 `jrm-share:1.1.0`。已有 ACR Compose 部署使用 `jrm-share-server:server-1.1.1` 与 `jrm-share-server:worker-1.1.0`。仅构建或发布 Server 时，可用 `JRM_WORKER_VERSION` 指定配套 Worker 版本。稳定版本也输出主次版本标签。设置 `JRM_PUBLISH_LATEST=1` 才更新各组件的 latest 标签。脚本输出镜像摘要。GitHub Actions 支持手动构建与发布，`v1.0.0` 形态的 tag 触发发布。设置 `ACR_REGISTRY`、`ACR_NAMESPACE`、`ACR_USERNAME` 和 `ACR_PASSWORD` 四个 Secrets。镜像地址和版本写入 Compose 的 `JRM_*_IMAGE` 环境变量。
+`publish` 默认推送客户端 amd64 和 arm64，Server、Worker 和单容器服务端推送 amd64。单容器标签为 `jrm-share-server:standalone-版本`。Client 版本标签为 `jrm-share:1.3.0`。已有 ACR Compose 部署使用 `jrm-share-server:server-1.3.0` 与 `jrm-share-server:worker-1.3.0`。仅构建或发布 Server 时，可用 `JRM_WORKER_VERSION` 指定配套 Worker 版本。稳定版本也输出主次版本标签。设置 `JRM_PUBLISH_LATEST=1` 才更新各组件的 latest 标签。脚本输出镜像摘要。GitHub Actions 支持手动构建与发布，`v1.0.0` 形态的 tag 触发发布。设置 `ACR_REGISTRY`、`ACR_NAMESPACE`、`ACR_USERNAME` 和 `ACR_PASSWORD` 四个 Secrets。镜像地址和版本写入 Compose 的 `JRM_*_IMAGE` 环境变量。
 
 发布后先备份，再执行 `docker compose pull` 与 `docker compose up -d`。更新 Server 和 Worker 时使用同一版本。私有客户端镜像可单独分发仅有拉取权限的凭据。

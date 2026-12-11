@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import media
 from .auth import Sessions, fingerprint, secret
-from .capabilities import PARAMETERS, validated
+from .capabilities import MODEL_LIMITS, PARAMETERS, validated
 from .common import API, CHUNK, ID, SHA, Input, application, document, event_response, fail, frontend, fsync_dir, rate
 from .db import WORK, migrate, postgres
 from .server_range import byte_range
@@ -236,7 +236,7 @@ def info(request: Request):
 def capabilities(request: Request):
     with postgres() as db:
         current = user(db, bearer(request, True), True)
-        return {"profile": current_profile(db), "quotas": current["quotas"]}
+        return {"profile": current_profile(db, quotas=current["quotas"]), "quotas": current["quotas"]}
 
 
 @app.get(API + "/account/me", include_in_schema=False)
@@ -281,7 +281,7 @@ def create(body: Create, request: Request, idempotency_key: str = Header(pattern
             fail(429, "GPU_QUOTA", "GPU 用时或处理数量已达配额")
         if not available(quotas, used, "upload_bytes", body.size):
             fail(429, "UPLOAD_QUOTA", "上传流量配额不足")
-        profile = current_profile(db, cfg)
+        profile = current_profile(db, cfg, quotas)
         if not profile or profile["version"] != body.capability:
             fail(409, "CAPABILITY_CHANGED", "服务器能力版本变化，请重新配置")
         try:
@@ -598,6 +598,14 @@ def overview(request: Request):
                 "capability": current_profile(db, cfg), "system": dict(SYSTEM) if cfg["monitoring_enabled"] else {}}
 
 
+@app.get(ADMIN + "/model-options")
+def model_options(request: Request):
+    with sessions.authenticated(request):
+        return {permission: {"label": PARAMETERS[key]["label"],
+                             "options": [v for v in PARAMETERS[key]["options"] if v != "none"]}
+                for key, permission in MODEL_LIMITS.items()}
+
+
 @app.get(ADMIN + "/users")
 def users(request: Request, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200)):
     with sessions.authenticated(request) as (db, _):
@@ -745,7 +753,7 @@ def save_config(body: Config, request: Request):
             try:
                 if set(body.defaults) - set(actual["parameters"]):
                     raise ValueError("默认参数必须由当前能力定义启用")
-                validated(actual, {})
+                validated(actual, body.defaults)
             except ValueError as exc:
                 fail(422, "CAPABILITY_SETTINGS", str(exc))
         db.execute("UPDATE config SET value=%s WHERE id=1", (jsonb(value),))

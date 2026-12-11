@@ -62,9 +62,16 @@ def inspect():
     help_ok, help_raw = diagnostic([str(BINARY), "--help"], 60, True)
     match = re.search(r"(?<![\d.])(\d+\.\d+\.\d+)(?![\d.a-zA-Z-])", version_raw)
     flags = set(re.findall(r"(?<!\w)--[a-z][a-z0-9-]*", help_raw))
-    profile = capabilities.profile(match[1], flags) if match and version_ok and help_ok else None
-    activation, _ = diagnostic([str(BINARY), "--activation-status"], 45, True) if profile else (None, "")
     gpu = gpu_status()
+    if gpu and not re.search(r"\bRTX\s*50[0-9]{2}\b", gpu["name"], re.I):
+        flags.discard("--ltx-fast")
+    limits = {}
+    for key, permission in capabilities.MODEL_LIMITS.items():
+        choices = re.search(r"--" + re.escape(key) + r"\s+\{([^}]+)\}", help_raw)
+        if choices:
+            limits[permission] = [value.strip() for value in choices[1].split(",")]
+    profile = capabilities.profile(match[1], flags, limits=limits) if match and version_ok and help_ok else None
+    activation, _ = diagnostic([str(BINARY), "--activation-status"], 45, True) if profile else (None, "")
     ffmpeg, encoders = diagnostic(["ffmpeg", "-hide_banner", "-encoders"])
     ffprobe, _ = diagnostic(["ffprobe", "-version"])
     nvenc = None
@@ -73,7 +80,14 @@ def inspect():
                                "color=size=128x128:rate=1", "-frames:v", "1", "-c:v", "h264_nvenc",
                                "-f", "null", "-"], 10)
     weights = BINARY.parent / "model_weights"
-    models = [path.name for path in weights.glob("**/*basicvsr*") if path.is_file()][:10]
+    basic = (weights / "lada_mosaic_restoration_model_generic_v1.2.pth").is_file() or any(
+        p.is_file() for p in weights.glob("**/*basicvsr*"))
+    ltx_files = [p.name for p in (weights / "ltx-restore").glob("*.safetensors.enc") if p.is_file()]
+    found = ["basicvsrpp"] if basic else []
+    for model, suffix in zip(capabilities.LTX, ("-distill1", "-distill2", "-distill4", "-distill8", "")):
+        if any(name.startswith(f"ltx-restore-alpha1{suffix}-" + precision) for name in ltx_files
+               for precision in ("int8.", "nvfp4.")):
+            found.append(model)
 
     cuda, cuda_raw = diagnostic(["nvidia-smi"])
     cuda_version = re.search(r"CUDA Version:\s*(\d+\.\d+)", cuda_raw) if cuda else None
@@ -91,7 +105,7 @@ def inspect():
                        "cuda_driver_version": cuda_version[1] if cuda_version else None,
                        "nvenc_listed": "h264_nvenc" in encoders and "hevc_nvenc" in encoders,
                        "nvenc_sample": nvenc, "workspace": write,
-                       "model": "找到 BasicVSR++ 权重，需实跑验证" if models else "权重位置未确认，需实跑验证"}}
+                       "model": "发现权重：" + "、".join(found) if found else "权重位置未确认，需实跑验证"}}
 
 
 def mark(db, row, state, now, **values):
@@ -176,12 +190,13 @@ def complete(db, row, state, error=None, elapsed=0, **result):
               failed=int(state == "FAILED"))
 
 
-def verified_result(directory, extension, src):
+def verified_result(directory, params, src):
+    extension = params["output-container"]
     if extension not in ("mkv", "mp4", "mov"):
         raise ValueError("invalid output container")
     with media.regular_at(None, directory / ("result." + extension)) as fd:
         metadata = media.probe(media.fd_path(fd))
-        warnings = media.validate_output(src, metadata, "." + extension, False)
+        warnings = media.validate_output(src, metadata, "." + extension, params.get("upscale", "none") != "none")
         sha = media.digest(fd)
         os.fsync(fd)
         size = os.fstat(fd).st_size
@@ -205,7 +220,7 @@ def recover():
                     if media.digest(fd) != row["sha"]:
                         raise media.Invalid("invalid input checksum")
                     src = media.probe(media.fd_path(fd))
-                result = verified_result(directory, row["params"]["output-container"], src)
+                result = verified_result(directory, row["params"], src)
                 state, error = "RESULT_READY", None
             except (OSError, ValueError, KeyError):
                 error = "OUTPUT_INVALID"
@@ -326,7 +341,7 @@ def execute(row, seconds, environment, lockfd):
             stop_group(proc)
             with postgres(worker=True) as db:
                 mark(db, row, "VERIFYING_OUTPUT", time.time())
-            result = verified_result(directory, extension, src)
+            result = verified_result(directory, row["params"], src)
     except (media.Invalid, ValueError, KeyError):
         code = "OUTPUT_INVALID" if proc else "INPUT_OR_PROFILE_INVALID"
     except Exception as exc:

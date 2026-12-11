@@ -148,34 +148,64 @@ export function PasswordForm({ done }: { done: () => void }) {
 }
 
 export type Parameter = { type: string; label: string; group: string; default: string | number | boolean | null;
-  options?: string[]; min?: number; max?: number; step?: number; description?: string; depends?: Record<string, { less_than_half: boolean }> };
+  options?: (string | number)[]; min?: number; max?: number; step?: number; description?: string;
+  hint?: string | number | boolean; when?: Record<string, string[]> };
 export type Profile = { version: string; jasna: string; parameters: Record<string, Parameter>; defaults: Params };
 
-export function Parameters({ profile, values, set }: { profile: Profile; values: Params; set: (p: Params) => void }) {
+function modelMatches(field: Parameter, effective: Params) {
+  return Object.entries(field.when ?? {}).every(([key, choices]) => choices.includes(String(effective[key])));
+}
+
+export function applicableOverrides(profile: Profile, batch: Params, overrides: Params) {
+  const defaults = Object.fromEntries(Object.entries(profile.parameters).map(([key, field]) => [key, field.default]));
+  const effective = { ...defaults, ...profile.defaults, ...batch, ...overrides };
+  return Object.fromEntries(Object.entries(overrides).filter(([key]) =>
+    profile.parameters[key] && modelMatches(profile.parameters[key], effective)));
+}
+
+export function Parameters({ profile, values, set, inherited = {} }: {
+  profile: Profile; values: Params; set: (p: Params) => void; inherited?: Params;
+}) {
+  const defaults = Object.fromEntries(Object.entries(profile.parameters).map(([key, field]) => [key, field.default]));
+  const base = { ...defaults, ...profile.defaults, ...inherited };
+  const effective = { ...base, ...values };
   const groups = new Map<string, [string, Parameter][]>();
-  for (const [key, field] of Object.entries(profile.parameters)) {
+  const order = ["修复", "LTX", "检测", "二次修复", "整片放大", "资源", "输出"];
+  for (const group of order) groups.set(group, []);
+  const selectors = ["restoration-model-name", "detection-model", "secondary-restoration", "upscale", "codec"];
+  const fields = Object.entries(profile.parameters).sort(([a], [b]) =>
+    Number(selectors.includes(b)) - Number(selectors.includes(a)));
+  for (const [key, field] of fields) {
+    if (!modelMatches(field, effective)) continue;
     if (!groups.has(field.group)) groups.set(field.group, []);
     groups.get(field.group)!.push([key, field]);
   }
-  return <div className="parameter-groups">{Array.from(groups, ([group, fields]) => <fieldset key={group}>
+  return <div className="parameter-groups">{Array.from(groups, ([group, fields]) => fields.length > 0 && <fieldset key={group}>
     <legend>{group}</legend><div className="form-grid">{fields.map(([key, f]) => {
       const value = values[key] ?? "";
-      const placeholder = profile.defaults[key] ?? f.default;
+      const placeholder = base[key] ?? f.hint;
+      const label = typeof placeholder === "boolean" ? (placeholder ? "启用" : "关闭") : placeholder;
       const change = (text: string) => {
         const next = { ...values };
         if (text === "") delete next[key];
-        else if (f.type === "enum") next[key] = text;
         else if (f.type === "boolean") next[key] = text === "true";
+        else if (f.type === "text" || (f.type === "enum" && typeof f.options?.[0] === "string")) next[key] = text;
         else next[key] = Number(text);
+        const selected = { ...base, ...next };
+        for (const [name, field] of Object.entries(profile.parameters)) {
+          if (!modelMatches(field, selected)) delete next[name];
+        }
         set(next);
       };
       return <Field key={key} label={f.label}>
         {["enum", "boolean"].includes(f.type) ? <select value={String(value)} onChange={e => change(e.target.value)}>
-          <option value="">默认{placeholder != null ? ` · ${placeholder}` : ""}</option>
+          <option value="">默认{label != null ? " · " + label : ""}</option>
           {f.type === "boolean" ? <><option value="true">启用</option><option value="false">关闭</option></>
-            : f.options?.map(item => <option key={item}>{item}</option>)}
-        </select> : <input type="number" min={f.min} max={f.max} step={f.step ?? "any"} value={String(value)}
-          placeholder={placeholder != null ? String(placeholder) : "默认"} onChange={e => change(e.target.value)} />}
+            : f.options?.map(item => <option key={item} value={item}>{item}</option>)}
+        </select> : f.type === "text" ? <input value={String(value)} maxLength={2048} onChange={e => change(e.target.value)}/>
+        : <input type="number" min={f.min} max={key === "cq" && effective.codec !== "av1" ? 51 : f.max}
+          step={f.step ?? (f.type === "integer" ? 1 : "any")}
+          placeholder={label != null ? String(label) : "默认"} value={String(value)} onChange={e => change(e.target.value)} />}
         {f.description && <small>{f.description}</small>}
       </Field>;
     })}</div></fieldset>)}</div>;

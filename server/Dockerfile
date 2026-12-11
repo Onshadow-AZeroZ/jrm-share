@@ -43,11 +43,11 @@ CMD ["python","-m","jrmshare.standalone","server"]
 FROM app AS compose
 COPY jrmshare/ jrmshare/
 COPY --from=ui /web/dist/ web/dist/
-ARG JRM_RELEASE_VERSION=1.1.1
-ARG JRM_WORKER_RELEASE_VERSION=1.1.0
+ARG JRM_RELEASE_VERSION=1.3.0
+ARG JRM_WORKER_RELEASE_VERSION=1.3.0
 COPY deploy/server/acr.compose.yaml compose.yaml
-RUN sed -i -e "s/:server-1\.1\.1}/:server-${JRM_RELEASE_VERSION}}/g" \
-    -e "s/:worker-1\.1\.0}/:worker-${JRM_WORKER_RELEASE_VERSION}}/g" compose.yaml
+RUN sed -i -e "s/:server-1\.3\.0}/:server-${JRM_RELEASE_VERSION}}/g" \
+    -e "s/:worker-1\.3\.0}/:worker-${JRM_WORKER_RELEASE_VERSION}}/g" compose.yaml
 USER 10001:10001
 EXPOSE 8080
 CMD ["python","-m","uvicorn","jrmshare.server:app","--host","0.0.0.0","--port","8080","--proxy-headers","--forwarded-allow-ips=*","--no-access-log"]
