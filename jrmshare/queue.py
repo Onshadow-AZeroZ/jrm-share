@@ -2,6 +2,7 @@ import os
 import shutil
 import stat
 import time
+from typing import Literal
 from pathlib import Path
 
 from pydantic import Field
@@ -46,7 +47,14 @@ class Config(Input):
     paused: bool = False
     minimum_free: int = Field(2 * GiB, ge=64 * 2**20, le=10**15)
     storage_factor: float = Field(4, ge=2, le=32)
-    workspaces: int = Field(1, ge=1, le=20)
+    pipeline_mode: Literal["serial", "pipeline", "auto"] = "auto"
+    workspaces: int = Field(4, ge=1, le=20)
+    active_uploads: int = Field(1, ge=1, le=20)
+    ready_jobs: int = Field(1, ge=1, le=20)
+    active_downloads: int = Field(1, ge=1, le=20)
+    user_prefetch: int = Field(2, ge=1, le=20)
+    result_storage_limit: int | None = Field(None, ge=1, le=10**15)
+    failed_input_ttl: int = Field(86400, ge=0, le=30 * 86400)
     queue_limit: int = Field(600, ge=1, le=100000)
     max_input: int = Field(60 * GiB, ge=1, le=10**15)
     upload_lease: int = Field(300, ge=30, le=86400)
@@ -69,11 +77,19 @@ def jsonb(obj):
 
 
 def settings(db):
-    return {"diagnostics_enabled": True, **db.execute("SELECT value FROM config WHERE id=1").fetchone()["value"]}
+    stored = db.execute("SELECT value FROM config WHERE id=1").fetchone()["value"]
+    defaults = Config().model_dump()
+    if "pipeline_mode" not in stored and stored.get("workspaces") == 1:
+        defaults["pipeline_mode"] = "serial"
+    return {**defaults, **stored}
 
 
 def lock(db):
     db.execute("SELECT pg_advisory_xact_lock(1908721301)")
+
+
+SHARED = os.environ.get("JRM_WORKER_MODE") == "native"
+WORK_FILE_MODE = 0o660 if SHARED else 0o600
 
 
 def workspace(jid, create=False):
@@ -81,7 +97,9 @@ def workspace(jid, create=False):
         raise ValueError("invalid workspace ID")
     path = WORK / jid
     if create:
-        path.mkdir(mode=0o700, exist_ok=True)
+        path.mkdir(mode=0o2770 if SHARED else 0o700, exist_ok=True)
+        if SHARED and not path.is_symlink():
+            path.chmod(0o2770)
     mode = path.lstat().st_mode
     if not stat.S_ISDIR(mode):
         raise ValueError("invalid workspace")
@@ -97,10 +115,19 @@ def delete_workspace(jid):
 
 
 def allocation(db):
-    row = db.execute("""SELECT count(*) AS slots, coalesce(sum(reserved),0) AS reserved
-                     FROM jobs WHERE state=ANY(%s) OR reserved>0""", (list(OCCUPIED),)).fetchone()
+    counts = db.execute("""SELECT state,count(*) AS jobs,coalesce(sum(reserved),0) AS reserved,
+                                  coalesce(sum(offset_bytes + coalesce(result_size,0)),0) AS materialized,
+                                  coalesce(sum(result_size),0) AS result_bytes
+                           FROM jobs WHERE state=ANY(%s) OR reserved>0 GROUP BY state""",
+                        (list(OCCUPIED),)).fetchall()
     disk = shutil.disk_usage(WORK)
-    return {"slots": row["slots"], "reserved": int(row["reserved"]), "free": disk.free, "total": disk.total}
+    return {"slots": sum(r["jobs"] for r in counts if r["state"] in OCCUPIED),
+            "reserved": sum(int(r["reserved"]) for r in counts),
+            "unwritten": sum(max(0, int(r["reserved"])-int(r["materialized"])) for r in counts),
+            "free": disk.free, "used": disk.used, "total": disk.total,
+            "phases": {r["state"]: {"jobs": r["jobs"], "reserved": int(r["reserved"]),
+                                     "materialized": int(r["materialized"]),
+                                     "results": int(r["result_bytes"])} for r in counts}}
 
 
 def audit(db, actor, action, target):
@@ -155,16 +182,40 @@ def grant(db, cfg, now):
     if cfg["maintenance"] or cfg["paused"]:
         return
     disk = allocation(db)
-    slots = cfg["workspaces"] - disk["slots"]
-    budget = disk["free"] - cfg["minimum_free"] - disk["reserved"]
+    phases = disk["phases"]
+    serial = cfg["pipeline_mode"] == "serial"
+    count = lambda *states: sum(phases.get(state, {}).get("jobs", 0) for state in states)
+    uploads = count("UPLOAD_AUTHORIZED", "UPLOADING")
+    ready = count("QUEUED", "VERIFYING_INPUT")
+    slots = min((1 if serial else cfg["workspaces"]) - disk["slots"],
+                cfg["active_uploads"] - uploads, cfg["ready_jobs"] - ready - uploads)
+    budget = disk["free"] - cfg["minimum_free"] - disk["unwritten"]
+    result_limit = cfg["result_storage_limit"]
+    if result_limit and phases.get("RESULT_READY", {}).get("results", 0) >= result_limit:
+        return
     if slots <= 0 or budget <= 0:
         return
+    active = db.execute("SELECT progress FROM jobs WHERE state='RUNNING'").fetchone()
+    gpu_eta = (active["progress"] or {}).get("gpu_eta") if active else None
     for row in eligible(candidates(db, "WAITING_RESOURCES", "upload", now, now - 22)):
         size = int(row["size"] * cfg["storage_factor"])
         quotas, uid = row["quotas"], row["user_id"]
         used = usage(db, uid)
-        used["storage_bytes"] = db.execute("SELECT coalesce(sum(reserved),0) AS v FROM jobs WHERE user_id=%s",
-                                           (uid,)).fetchone()["v"]
+        owned = db.execute("""SELECT coalesce(sum(reserved),0) AS v,
+                                    count(*) FILTER (WHERE state=ANY(%s)) AS prefetch
+                             FROM jobs WHERE user_id=%s""",
+                           (["UPLOAD_AUTHORIZED", "UPLOADING", "VERIFYING_INPUT", "QUEUED"], uid)).fetchone()
+        used["storage_bytes"] = owned["v"]
+        if not serial and owned["prefetch"] >= cfg["user_prefetch"]:
+            continue
+        # With low headroom, defer speculative uploads if this user's measured
+        # rate suggests the next input can arrive before the current GPU task ends.
+        if cfg["pipeline_mode"] == "auto" and gpu_eta and not ready and budget < size * 2:
+            observed = db.execute("""SELECT size / greatest(upload_seconds,1) AS speed
+                                      FROM jobs WHERE user_id=%s AND upload_seconds IS NOT NULL
+                                      ORDER BY updated DESC LIMIT 1""", (uid,)).fetchone()
+            if observed and gpu_eta > 2 * row["size"] / max(1, observed["speed"]):
+                continue
         if size > budget or not available(quotas, used, "storage_bytes", size):
             continue
         if not available(quotas, used, "upload_bytes", row["size"]):

@@ -1,6 +1,7 @@
+import httpx
 from typing import Literal
 
-from . import diagnostics
+from . import batch_eta, diagnostics
 import fcntl
 import hashlib
 import ipaddress
@@ -590,6 +591,13 @@ def batches(request: Request, archived: bool = False, offset: int = Query(0, ge=
         return results
 
 
+@app.get(LOCAL + "/batches/{bid}/estimate")
+def batch_estimate(bid: str, request: Request):
+    with sessions.authenticated(request) as (db, _):
+        batch = dict(lookup(db, "batches", bid))
+    return {"seconds": batch_eta.estimate(batch, transfer.PROGRESS.copy())}
+
+
 @app.put(LOCAL + "/batches/{bid}")
 def control_batch(bid: str, body: BatchControl, request: Request):
     with sessions.authenticated(request) as (db, _):
@@ -620,6 +628,7 @@ def delete_batch(bid: str, request: Request):
 def job_view(row):
     result = decoded(row, ("source", "metadata", "params", "remote_status"))
     result["error"] = result.pop("transfer_error") or result["error"]
+    result["transfer"] = transfer.PROGRESS.get(row["aid"])
     return {k: v for k, v in result.items() if k not in ("mount", "next_try", "retries")}
 
 
@@ -647,6 +656,32 @@ def job_detail(jid: str, request: Request):
                 "reviews": list(map(dict, reviews)), "saves": list(map(dict, saves))}
 
 
+@app.get(LOCAL + "/jobs/{jid}/execution-log")
+def execution_log(jid: str, request: Request, attempt: str | None = None, execution: str | None = None,
+                  cursor: int = Query(0, ge=0, le=2 * 1024 * 1024)):
+    with sessions.authenticated(request) as (db, _):
+        row = db.execute("""SELECT c.*, a.remote_id FROM attempts a JOIN jobs j ON j.id=a.job_id
+                            JOIN batches b ON b.id=j.batch_id JOIN connections c ON c.id=b.connection_id
+                            WHERE j.id=%s AND a.id=coalesce(%s,j.active)""", (jid, attempt)).fetchone()
+        if not row or not row["remote_id"]:
+            return {"execution_id": None, "entries": [], "cursor": 0, "available": False}
+        connection = dict(row)
+    try:
+        with transfer.http(connection, connection["upload_proxy"]) as http:
+            transfer.binding(None, http, connection)
+            params = {"cursor": cursor}
+            if execution:
+                params["execution"] = execution
+            result = http.get("jobs/" + transfer.remote_id(row["remote_id"]) + "/execution-log", params=params)
+            if result.status_code == 404:
+                return {"execution_id": None, "entries": [], "cursor": 0, "available": False}
+            return transfer.response(result).json()
+    except transfer.RemoteError as exc:
+        fail(502, exc.code, str(exc))
+    except (OSError, httpx.HTTPError):
+        fail(502, "LOG_CONNECTION", "暂时无法获取运行日志")
+
+
 @app.get(LOCAL + "/history")
 def file_history(rid: str, path: str, request: Request):
     with sessions.authenticated(request) as (db, _):
@@ -668,8 +703,12 @@ def cancel(jid: str, request: Request):
     return {"ok": True}
 
 
+class RetryOptions(Input):
+    params: dict[str, str | int | float | bool | None] | None = None
+
+
 @app.post(LOCAL + "/jobs/{jid}/retry")
-def retry(jid: str, request: Request):
+def retry(jid: str, request: Request, body: RetryOptions | None = None):
     with sessions.authenticated(request) as (db, _):
         db.execute("BEGIN IMMEDIATE")
         row = lookup(db, "jobs", jid)
@@ -677,8 +716,19 @@ def retry(jid: str, request: Request):
             fail(409, "RETRY_STATE", "当前状态不能创建新尝试")
         attempt = uuid.uuid4().hex
         now = time.time()
-        db.execute("INSERT INTO attempts(id,job_id,created,state) VALUES (%s,%s,%s,'LOCAL_PENDING')",
-                   (attempt, jid, now))
+        previous = lookup(db, "attempts", row["active"])
+        if body and body.params is not None:
+            batch = lookup(db, "batches", row["batch_id"])
+            connection = lookup(db, "connections", batch["connection_id"])
+            profile = (json.loads(connection["capabilities"] or "{}").get("profile") or {})
+            try:
+                params = validated(profile, body.params)
+            except (ValueError, KeyError) as exc:
+                fail(422, "PARAMETERS", str(exc) if isinstance(exc, ValueError) else "请先测试服务器连接")
+            db.execute("UPDATE jobs SET params=%s WHERE id=%s", (document(params), jid))
+        db.execute("""INSERT INTO attempts(id,job_id,created,state,retry_remote_id)
+                      VALUES (%s,%s,%s,'LOCAL_PENDING',%s)""",
+                   (attempt, jid, now, previous["remote_id"] if row["state"] == "FAILED" else None))
         db.execute("UPDATE jobs SET active=%s,state='LOCAL_PENDING',cancel=0,error=NULL,updated=%s WHERE id=%s",
                    (attempt, now, jid))
     return {"id": attempt}

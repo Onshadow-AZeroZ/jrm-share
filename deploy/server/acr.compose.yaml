@@ -1,7 +1,7 @@
 name: jrm-share-server-acr
 services:
   bootstrap:
-    image: ${JRM_SERVER_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:server-1.4.0}
+    image: ${JRM_SERVER_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:server-1.5.0}
     command: ["python", "-m", "jrmshare.bootstrap"]
     network_mode: none
     read_only: true
@@ -33,7 +33,7 @@ services:
       timeout: 3s
       retries: 20
   server:
-    image: ${JRM_SERVER_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:server-1.4.0}
+    image: ${JRM_SERVER_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:server-1.5.0}
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -55,7 +55,7 @@ services:
       timeout: 4s
       retries: 15
   worker:
-    image: ${JRM_WORKER_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:worker-1.4.0}
+    image: ${JRM_WORKER_IMAGE:-registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share-server:worker-1.5.0}
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]

@@ -9,6 +9,7 @@ if "--version" in sys.argv:
     print("Jasna 0.12.3")
     sys.exit(0)
 if "--activation-status" in sys.argv:
+    print("Jasna is activated")
     sys.exit(0)
 parser = argparse.ArgumentParser()
 for flag in ("input", "output", "working-directory", "codec", "sharpen", "restoration-model-name", "cq",
@@ -20,8 +21,12 @@ parser.add_argument("--ltx-large-canvas", action=argparse.BooleanOptionalAction)
 args = parser.parse_args()
 if args.restoration_model_name == "ltx-4step":
     assert args.ltx_overlap == "33" and args.ltx_seed == "0" and args.ltx_large_canvas is False
-print("25% |###  | 4/16 [1.0fps]", flush=True)
-time.sleep(2)
+print("Jasna fixture started", flush=True)
+print("LTX 1/4 scan: 25% |###  | 4/16 [00:01<00:03, 4.0it/s]", end="\r", flush=True)
+if args.cq == "50":
+    print("\x1b[31mfixture failure\x1b[0m: token=private-test-secret /home/operator/secret.txt", file=sys.stderr, flush=True)
+    sys.exit(17)
+time.sleep(8 if args.cq == "22" else 2)
 subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-i", args.input, "-vf", "negate",
                 "-c:v", "libx264", "-threads", "1", "-an", args.output], check=True)
 print("100% |#####| 16/16 [8.0fps]", flush=True)

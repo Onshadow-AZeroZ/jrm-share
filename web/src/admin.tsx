@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Activity, Cpu, Download, HardDrive, Pause, Play, Plus, RefreshCw, Server, ShieldAlert, Thermometer, Users, Zap } from "lucide-react";
 import { api, bytes, date, duration, phases, query } from "./api";
 import type { Row } from "./api";
-import { Alert, Busy, Empty, ErrorText, Field, Header, Modal, Paging, Panel, PasswordForm, Status,
+import { Alert, Busy, Empty, ErrorText, ExecutionLog, Field, Header, Modal, Paging, Panel, PasswordForm, Status,
   useAction, useLoad } from "./ui";
 
 const PAGE = 50;
@@ -61,6 +61,19 @@ export function Overview() {
           {network.data?.limits.find((u: Row) => u.id === r.user)?.name ?? r.user.slice(0, 8)} · {r.job.slice(0, 8)} · {r.direction} · {bytes(r.bytes_per_second)}/s
           {r.sync_count ? " · 同步 " + r.sync_count + " 次 / " + r.sync_seconds.toFixed(3) + " 秒" : ""}</small>)}
       </div></Panel>
+      <Panel title="流水线"><div className="card-content stack">
+        <p>调度 {d.settings.pipeline_mode} · Worker {d.worker.mode ?? "docker"} · 已用 {bytes(d.storage.used)} · 已预约 {bytes(d.storage.reserved)} · 磁盘保留 {bytes(d.settings.minimum_free)}</p>
+        <div className="table-wrap"><table><thead><tr><th>阶段</th><th>用户</th><th>视频</th><th>进度</th><th>预计剩余</th></tr></thead>
+          <tbody>{d.pipeline?.map((job: Row) => {
+            const speed = d.transfers?.find((t: Row) => t.job === job.id && t.direction === "up")?.bytes_per_second;
+            const upload = ["UPLOADING", "UPLOAD_AUTHORIZED"].includes(job.state);
+            return <tr key={job.id}><td><Status state={job.download_active ? "DOWNLOADING" : job.state}/></td><td>{job.username}</td><td>{job.name}</td>
+              <td>{upload ? bytes(job.offset_bytes) + " / " + bytes(job.size) + (speed ? " · " + bytes(speed) + "/s" : "") :
+                job.progress?.phase ? job.progress.phase + " " + (job.progress.percent ?? "—") + "%" : "—"}</td>
+              <td>{duration(upload && speed ? (job.size - job.offset_bytes)/speed : job.progress?.gpu_eta)}</td></tr>;
+          })}</tbody></table></div>
+        <p>今日 GPU 状态 {d.gpu_time?.map((row: Row) => `${({executing:"执行", waiting_upload:"等上传", waiting_scheduler:"等调度", disk_low:"磁盘不足", worker_offline:"Worker 离线", idle:"空闲"} as Record<string,string>)[row.reason]} ${duration(row.seconds)}`).join(" · ") || "采集中"}</p>
+      </div></Panel>
       <Panel title="任务状态"><div className="card-content actions">{d.states.length ? d.states.map((x: any) =>
         <span key={x.state}><Status state={x.state}/> <strong>{x.total}</strong></span>) : <Empty>尚无任务。</Empty>}</div></Panel>
     </>}
@@ -114,8 +127,12 @@ export function AdminJobs() {
           }, "已提交取消请求"); }}>取消任务</button>}
       </form>
       <h3>GPU 执行尝试</h3>
-      {attempts.data.length ? attempts.data.map(r => <div key={r.id} className="record">
-        <span>{date(r.started)} · {date(r.finished)}</span><Status state={r.outcome ?? "RUNNING"}/></div>) : <Empty>尚无执行记录。</Empty>}
+      {attempts.data.length ? attempts.data.map(r => <details key={r.id}>
+        <summary>{date(r.started)} · {r.details?.mode ?? "docker"} · {phases[r.outcome] ?? r.outcome ?? "处理中"}</summary>
+        <p>{r.details?.account} · Jasna {r.details?.jasna ?? "—"} · {r.details?.gpu ?? "—"} · {duration(r.elapsed)} · 退出码 {r.details?.returncode ?? "—"}</p>
+        {r.details?.argv && <pre>{JSON.stringify(r.details.argv, null, 2)}</pre>}
+        <ExecutionLog path={query(`/jobs/${detail.id}/execution-log`, {execution: r.id})}/>
+      </details>) : <Empty>尚无执行记录。</Empty>}
       <details><summary>参数快照</summary><pre>{JSON.stringify(detail.params,null,2)}</pre></details>
     </div></Modal>}
   </>;
@@ -277,10 +294,16 @@ export function Environment() {
     <div className="split">
       <Panel title="运行环境" tools={<Status state={data.data?.worker.online ? "online" : "offline"}/>}>
         {!data.data?.worker.checks ? <Empty>Worker 尚未提交环境检测结果。</Empty> : <div className="card-content stack">
-          <p className="muted">最近检查 {date(data.data?.worker.checked)}</p>
+          <p className="muted">{data.data.worker.mode ?? "docker"} · Worker {data.data.worker.version ?? "—"} · 协议 {data.data.worker.protocol ?? "—"} · 心跳 {date(data.data.worker.heartbeat)}</p>
+          <p className="muted">最近检查 {date(data.data?.worker.checked)} · {data.data.worker.account} · {data.data.worker.binary_path}</p>
           {Object.entries(data.data.worker.checks).map(([k, v]) => <div className="record" key={k}>
             <span>{checkNames[k] ?? k}</span><strong>{v === true ? "通过" : v === false ? "未通过" : v == null ? "未知" : String(v)}</strong>
           </div>)}
+          {Object.entries(data.data.worker.diagnostics ?? {}).map(([key, value]) => {
+            const check = value as Row;
+            return <details key={key}><summary>{key} · 退出码 {check.returncode ?? "—"} · {duration(check.seconds)}</summary>
+              <pre>{JSON.stringify(check.argv)}</pre><pre>{check.output}</pre></details>;
+          })}
         </div>}
       </Panel>
       <Panel title="当前能力定义">
@@ -392,7 +415,9 @@ export function Usage() {
 const settingsLabels: Record<string, [string, string?]> = {
   name: ["服务器名称"], minimum_free: ["最低可用空间（字节）", "设备可用空间低于此值时，暂停上传许可。"],
   storage_factor: ["工作区预估倍数", "按输入视频大小预约输入、输出和中间文件空间。"],
-  workspaces: ["同时占用的工作区", "默认 1，增大后可流水传输。GPU 并发始终为 1。"],
+  workspaces: ["同时占用的工作区"], active_uploads: ["活跃上传任务上限"],
+  ready_jobs: ["预上传队列深度"], active_downloads: ["活跃下载任务上限"],
+  user_prefetch: ["单用户预上传上限"], failed_input_ttl: ["失败输入保留（秒）"],
   queue_limit: ["全局排队容量"], max_input: ["单视频上限（字节）"], upload_lease: ["上传活动租约（秒）"],
   result_ttl: ["成果保留（秒）"], queued_ttl: ["待上传任务保留（秒）"],
   execution_timeout: ["单次 GPU 最长执行（秒）"], audit_days: ["审计记录保留（天）"],
@@ -428,6 +453,11 @@ function ConfigForm({ config, onUpdate }: { config: any; onUpdate: () => Promise
       <label className="check"><input type="checkbox" checked={state.paused}
         onChange={e => setState({...state, paused:e.target.checked})}/>暂停资源预约和 GPU 领取</label>
     </div>
+    <Field label="流水线模式"><select value={state.pipeline_mode} onChange={e => setState({...state, pipeline_mode:e.target.value})}>
+      <option value="auto">自动</option><option value="serial">串行</option><option value="pipeline">流水线</option>
+    </select></Field>
+    <Field label="未领取成果占用上限（字节）"><input type="number" min={1} value={state.result_storage_limit ?? ""}
+      onChange={e => setState({...state, result_storage_limit:e.target.value ? Number(e.target.value) : null})}/></Field>
     <Field label="维护通知"><textarea rows={2} maxLength={1000} value={state.message} onChange={e => setState({...state,message:e.target.value})}/></Field>
     <details open><summary>服务器与资源</summary><div className="form-grid">
       {Object.entries(settingsLabels).map(([key,[label,help]]) => <Field key={key} label={label}>

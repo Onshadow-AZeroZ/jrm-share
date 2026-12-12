@@ -23,6 +23,7 @@ CADDYUSER = ("setpriv", "--reuid=www-data", "--regid=www-data", "--init-groups",
 CLIENTUSER = ("setpriv", "--reuid=jrm", "--regid=jrm", "--init-groups", "--no-new-privs")
 UVICORN = (sys.executable, "-m", "uvicorn")
 STOP = False
+NATIVE = os.environ.get("JRM_WORKER_MODE") == "native"
 
 
 def address(value):
@@ -65,7 +66,7 @@ def health(side):
     with socket.create_connection(("127.0.0.1", 8443), timeout=2) as connection:
         with tls.wrap_socket(connection, server_hostname=public_host):
             pass
-    if time.time() - Path("/tmp/jrm-worker-health").stat().st_mtime > 45:
+    if not NATIVE and time.time() - Path("/tmp/jrm-worker-health").stat().st_mtime > 45:
         raise RuntimeError("GPU Worker 心跳已超时")
 
 
@@ -153,7 +154,11 @@ COMMIT;
 
 def start_web(services):
     # setpriv --reset-env strips application variables. Pass only the DB role for this process.
-    services.start("Web", *APPUSER, "env", f"JRM_DATABASE={os.environ['JRM_DATABASE']}",
+    native = ()
+    if NATIVE:
+        native = ("JRM_WORKER_MODE=native", "JRM_WORKER_SOCKET=" + os.environ["JRM_WORKER_SOCKET"],
+                  "JRM_NATIVE_UID=" + os.environ["JRM_NATIVE_UID"])
+    services.start("Web", *APPUSER, "env", *native, f"JRM_DATABASE={os.environ['JRM_DATABASE']}",
                    "JRM_WORK=/data/work", "JRM_WEB=/app/web/dist", "PYTHONUNBUFFERED=1", *UVICORN,
                    "jrmshare.server:app", "--host", "127.0.0.1", "--port", "8080",
                    "--forwarded-allow-ips", "127.0.0.1", "--timeout-keep-alive", "75", "--no-access-log")
@@ -237,13 +242,15 @@ def run_server():
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError("另一个服务端容器正在使用此 /data 目录") from None
-        prepare_directory(DATA / "work", "jrm")
+        prepare_directory(DATA / "work", "jrm", 0o2770 if NATIVE else 0o700)
+        prepare_directory(DATA / "work" / ".execution-logs", "jrm", 0o2770 if NATIVE else 0o700)
         start_database(services)
         Path("/tmp/jrm-worker-health").unlink(missing_ok=True)
         start_web(services)
         # Preserve GPU runtime and Jasna environment when dropping the worker UID.
-        services.start("Worker", "setpriv", "--reuid=jrm", "--regid=jrm", "--init-groups",
-                       "env", "HOME=/home/jrm", sys.executable, "-m", "jrmshare.worker")
+        if not NATIVE:
+            services.start("Worker", "setpriv", "--reuid=jrm", "--regid=jrm", "--init-groups",
+                           "env", "HOME=/home/jrm", sys.executable, "-m", "jrmshare.worker")
         start_tls(services, host)
         while True:
             services.check()

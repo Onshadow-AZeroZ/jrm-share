@@ -5,7 +5,7 @@ on:
       version:
         description: Semantic version
         required: true
-        default: 1.4.0
+        default: 1.5.0
       publish:
         type: boolean
         description: Push to ACR
@@ -51,6 +51,16 @@ jobs:
         run: scripts/test-software.sh
       - name: Verify single-container deployments
         run: python3 tests/standalone.py --server "jrm-share-standalone:$JRM_VERSION" --client "jrm-share-client:$JRM_VERSION"
+      - name: Verify native worker IPC
+        env:
+          JRM_TEST_VERSION: ${{ env.JRM_VERSION }}
+        run: python3 tests/native_worker.py
+      - name: Package native worker
+        run: scripts/package-native-worker.sh "jrm-native-worker-$JRM_VERSION.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jrm-native-worker-${{ env.JRM_VERSION }}
+          path: jrm-native-worker-${{ env.JRM_VERSION }}.tar.gz
       - name: Scan image
         uses: aquasecurity/trivy-action@0.35.0
         with:

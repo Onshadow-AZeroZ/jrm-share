@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-build}
 component=${2:-all}
-version=${JRM_VERSION:-1.4.0}
+version=${JRM_VERSION:-1.5.0}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || { echo "无效的镜像版本" >&2; exit 2; }
 case "$component" in
   all) targets=(client server worker standalone) ;;

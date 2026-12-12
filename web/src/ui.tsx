@@ -210,3 +210,103 @@ export function Parameters({ profile, values, set, inherited = {} }: {
       </Field>;
     })}</div></fieldset>)}</div>;
 }
+
+type LogEntry = { stream: string; text: string; replace: boolean };
+type LogPage = {
+  execution_id: string | null; cursor: number; entries: LogEntry[]; available: boolean;
+  returncode?: number; signal?: number;
+};
+
+export function ExecutionLog({ path }: { path: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const [follow, setFollow] = useState(true);
+  const [large, setLarge] = useState(false);
+  const [entries, setEntries] = useState<LogEntry[]>([]);
+  const [result, setResult] = useState<LogPage>();
+  const [error, setError] = useState("");
+  const terminal = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!expanded) return;
+    let canceled = false, timer: ReturnType<typeof setTimeout>;
+    let cursor = 0, execution: string | null = null;
+    setEntries([]);
+    setResult(undefined);
+    async function next() {
+      try {
+        const response = await api<LogPage>(path + (path.includes("?") ? "&" : "?") + "cursor=" + cursor);
+        if (canceled) return;
+        setError("");
+        if (response.execution_id !== execution && cursor) {
+          execution = response.execution_id;
+          cursor = 0;
+          setEntries([]);
+          timer = setTimeout(next, 50);
+          return;
+        }
+        const received = response.cursor > cursor;
+        cursor = response.cursor;
+        execution = response.execution_id;
+        setResult(response);
+        setEntries(previous => {
+          const updated = previous.slice();
+          for (const line of response.entries) {
+            const last = updated.at(-1);
+            if (line.replace && last?.replace && last.stream === line.stream) updated[updated.length - 1] = line;
+            else updated.push(line);
+          }
+          return updated.slice(-2000);
+        });
+        timer = setTimeout(next, received && response.entries.length >= 20 ? 80 : 1800);
+      } catch (e) {
+        if (canceled) return;
+        setError((e as Error).message);
+        timer = setTimeout(next, 4000);
+      }
+    }
+    void next();
+    return () => { canceled = true; clearTimeout(timer); };
+  }, [expanded, path]);
+
+  useEffect(() => {
+    if (follow && terminal.current) terminal.current.scrollTop = terminal.current.scrollHeight;
+  }, [entries, follow]);
+
+  return <details open={expanded} onToggle={e => setExpanded(e.currentTarget.open)}>
+    <summary>Jasna 实时输出</summary>
+    {expanded && <>
+      <Alert error={error}/>
+      <div className="actions">
+        <button onClick={() => setFollow(!follow)}>{follow ? "暂停自动滚动" : "跟随最新输出"}</button>
+        <button onClick={() => setLarge(!large)}>{large ? "缩小" : "展开日志区域"}</button>
+        <button disabled={!entries.length} onClick={() => {
+          const text = entries.map(line => `[${line.stream}] ${line.text}`).join("\n");
+          void navigator.clipboard?.writeText(text).catch(() => setError("复制失败，可直接选中文本复制"));
+          if (!navigator.clipboard) setError("当前浏览器不可访问剪贴板，可直接选中文本复制");
+        }}>复制可见日志</button>
+        <button disabled={!entries.length} onClick={() => void (async () => {
+          try {
+            let cursor = 0;
+            const text: string[] = [];
+            for (;;) {
+              const page = await api<LogPage>(path + (path.includes("?") ? "&" : "?") + "cursor=" + cursor);
+              for (const line of page.entries) text.push(`[${line.stream}] ${line.text}`);
+              if (page.cursor <= cursor) break;
+              cursor = page.cursor;
+            }
+            const url = URL.createObjectURL(new Blob([text.join("\n")], {type: "text/plain;charset=utf-8"}));
+            Object.assign(document.createElement("a"), {href: url, download: "jasna-output.txt"}).click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          } catch (e) { setError((e as Error).message); }
+        })()}>下载日志</button>
+        {result?.returncode != null && <span>退出码 {result.returncode}{result.signal ? ` · 信号 ${result.signal}` : ""}</span>}
+      </div>
+      <div ref={terminal} className={"execution-terminal" + (large ? " large" : "")} tabIndex={0} aria-label="Jasna 执行输出">
+        {!entries.length && <span>等待执行输出</span>}
+        {entries.map((line, index) => <div key={index} className={line.stream === "stderr" ? "stderr" : undefined}>
+          <span>{line.stream}</span> {line.text}
+        </div>)}
+      </div>
+    </>}
+  </details>;
+}

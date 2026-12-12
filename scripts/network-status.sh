@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 container=${1:-jrm-server}
+printf 'Host IPv4 forwarding: '
+sysctl -n net.ipv4.ip_forward
 printf 'Host default: '
 sysctl -n net.ipv4.tcp_congestion_control
 printf 'Host algorithms: '

@@ -24,7 +24,7 @@ ARTIFACTS = DATA / "artifacts"
 END = ("FAILED", "CANCELED", "EXPIRED", "REJECTED", "COMPLETED")
 RETRY_REMOTE = {"RATE_LIMIT", "QUEUE_FULL", "QUEUE_PAUSED", "GPU_QUOTA", "UPLOAD_QUOTA", "DOWNLOAD_QUOTA",
                 "UPLOAD_OFFSET", "UPLOAD_NOT_AUTHORIZED", "RESULT_UNAVAILABLE", "DISK_LOW", "DISK_WRITE", "CHUNK_TIMEOUT", "DOWNLOAD_INTERRUPTED"}
-FIELDS = """SELECT j.*,a.id AS aid,a.remote_id,a.state AS astate,a.remote_status,a.result_sha,a.result_size,
+FIELDS = """SELECT j.*,a.id AS aid,a.remote_id,a.retry_remote_id,a.state AS astate,a.remote_status,a.result_sha,a.result_size,
             a.result_ext,a.acknowledged,a.retries,a.next_try,a.offset_bytes,a.submitted,a.viewed,a.speed,a.error AS transfer_error,b.connection_id,b.capability,b.paused,
             r.name AS root_name,r.mount,r.writable FROM jobs j JOIN attempts a ON a.id=j.active
             JOIN batches b ON b.id=j.batch_id JOIN roots r ON r.id=j.root_id"""
@@ -156,7 +156,15 @@ def create_remote(row, client):
             "sha256": row["sha"], "metadata": json.loads(row["metadata"]), "params": json.loads(row["params"]),
             "capability": row["capability"]}
     update(row, submitted=1)
-    remote = response(client.post("jobs", json=body, headers={"Idempotency-Key": row["aid"]})).json()
+    headers = {"Idempotency-Key": row["aid"]}
+    if row["retry_remote_id"]:
+        res = client.post("jobs/" + remote_id(row["retry_remote_id"]) + "/retry",
+                          json={"params": body["params"]}, headers=headers)
+        if res.status_code == 404:
+            res = client.post("jobs", json=body, headers=headers)
+    else:
+        res = client.post("jobs", json=body, headers=headers)
+    remote = response(res).json()
     update(row, "REMOTE_QUEUED", remote_id=remote_id(remote["id"]), remote_status=document(remote), error=None)
     return remote
 
@@ -294,6 +302,7 @@ def reconcile(row):
 
 
 def run_data(row, connection, url, direction):
+    started = time.monotonic()
     try:
         proxy = connection[direction + "_proxy"]
         check = guard(row, connection)
@@ -310,6 +319,10 @@ def run_data(row, connection, url, direction):
                         raise
                 else:
                     download(row, client, url, info, connection, check)
+        column = "upload_seconds" if direction == "upload" else "download_seconds"
+        with local() as db:
+            db.execute(f"UPDATE attempts SET {column}=%s WHERE id=%s",
+                       (time.monotonic() - started, row["aid"]))
     except Suspended:
         pass
     except Exception as exc:

@@ -121,7 +121,7 @@ class StorageTests(unittest.TestCase):
             db.migrate("client")
             with db.local() as sqlite:
                 self.assertEqual(sqlite.execute("PRAGMA journal_mode").fetchone()[0], "wal")
-                self.assertEqual(sqlite.execute("SELECT count(*) FROM schema_version").fetchone()[0], 2)
+                self.assertEqual(sqlite.execute("SELECT count(*) FROM schema_version").fetchone()[0], 3)
                 self.assertEqual(sqlite.execute("SELECT name,transfer_settings FROM connections").fetchone()[:],
                                  ("Existing", "{}"))
                 with self.assertRaises(sqlite3.IntegrityError):

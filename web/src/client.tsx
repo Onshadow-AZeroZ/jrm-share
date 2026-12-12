@@ -4,7 +4,7 @@ import { ArrowDownToLine, Check, ChevronRight, CirclePlay, Clapperboard, Film, F
   Maximize, Plus, RefreshCw, Search, Server, SlidersHorizontal, Trash2 } from "lucide-react";
 import { api, bytes, date, duration, phases, prefix, query } from "./api";
 import type { Params, Row } from "./api";
-import { Alert, Busy, Empty, ErrorText, Field, Header, Modal, Paging, Panel, Parameters, PasswordForm, Status,
+import { Alert, Busy, Empty, ErrorText, ExecutionLog, Field, Header, Modal, Paging, Panel, Parameters, PasswordForm, Status,
   applicableOverrides, useAction, useLoad } from "./ui";
 import type { Profile } from "./ui";
 
@@ -246,7 +246,7 @@ function Progress({ row }: { row: Row }) {
   return <div className="progress-info">
     {value != null && <progress max={100} value={value} aria-label="任务进度" />}
     <small>{amount ? `${bytes(row.offset_bytes)} / ${bytes(size)}${row.speed ? " · " + bytes(row.speed) + "/s" : ""}`
-      : progress ? `${progress.frames}/${progress.total} 帧 · ${progress.fps ?? "—"} fps · 剩余 ${duration(progress.eta)}`
+      : progress ? `${progress.phase ?? "Jasna"} · ${progress.frames}/${progress.total} · 阶段剩余 ${duration(progress.eta)} · GPU 剩余 ${duration(progress.gpu_eta)}`
       : row.remote_status?.position ? "当前队列位置 " + row.remote_status.position : "—"}</small>
   </div>;
 }
@@ -256,6 +256,10 @@ export function Tasks({ copy }: { copy: (job: Row) => void }) {
   const [batch, setBatch] = useState("");
   const [offset, setOffset] = useState(0);
   const [detail, setDetail] = useState("");
+  const [retryDraft, setRetryDraft] = useState<Params | null>(null);
+  const [logAttempt, setLogAttempt] = useState<Row | null>(null);
+  const estimate = useLoad<{seconds: number | null}>(batch ? "/batches/" + batch + "/estimate" : null, {seconds: null}, 5000);
+  const connections = useLoad<Row[]>(retryDraft ? "/connections" : null, []);
   const batches = useLoad<Row[]>(query("/batches", { archived: archive }), [], 5000);
   const jobs = useLoad<Row[]>(batch ? query("/jobs", { batch, offset, limit: PAGE }) : null, [], 4000, true);
   const data = useLoad<any>(detail ? "/jobs/" + detail : null, null, 4000);
@@ -267,6 +271,7 @@ export function Tasks({ copy }: { copy: (job: Row) => void }) {
     }, "操作已提交");
   }
   const j = data.data?.job;
+  const retryProfile: Profile | undefined = connections.data.find(c => c.id === j?.connection_id)?.capabilities?.profile;
   return <>
     <Header title="任务" subtitle="跟踪每个批次的传输、GPU 处理和保存进度。">
       <button onClick={() => { setArchive(!archive); setBatch(""); setOffset(0); }}>{archive ? "查看进行中批次" : "查看归档"}</button>
@@ -291,8 +296,9 @@ export function Tasks({ copy }: { copy: (job: Row) => void }) {
       </div>}>
         {!selected ? <Empty>从左侧选择一个批次。</Empty> : <>
           <div className="toolbar compact">{Object.entries(selected.counts).map(([state, n]) => <span key={state}><Status state={state} /> <small>{String(n)}</small></span>)}</div>
+          <p className="muted">批次预计剩余 {duration(estimate.data.seconds ?? undefined)} · 会随服务器排队情况变化</p>
           {jobs.loading ? <Busy /> : <div className="table-wrap"><table><thead><tr><th>视频</th><th>阶段</th><th>进度</th></tr></thead>
-            <tbody>{jobs.data.map(row => <tr key={row.id}><td><button className="filename" onClick={() => setDetail(row.id)}><Film size={17}/><span>{row.path}</span></button></td>
+            <tbody>{jobs.data.map(row => <tr key={row.id}><td><button className="filename" onClick={() => { setDetail(row.id); setRetryDraft(null); setLogAttempt(null); }}><Film size={17}/><span>{row.path}</span></button></td>
               <td><Status state={row.state} /><ErrorText value={row.error} /></td><td><Progress row={row} /></td></tr>)}</tbody></table></div>}
           <div className="panel-footer"><Paging offset={offset} set={setOffset} size={PAGE} more={jobs.data.length === PAGE} /></div>
         </>}
@@ -306,6 +312,7 @@ export function Tasks({ copy }: { copy: (job: Row) => void }) {
           {["FAILED","REJECTED","CANCELED","EXPIRED"].includes(j.state) && <button onClick={() => void action(`/jobs/${j.id}/retry`, "POST")}>重试</button>}
           {!["FAILED","REJECTED","CANCELED","EXPIRED","AWAITING_REVIEW","APPROVED","SAVING","COMPLETED"].includes(j.state) &&
             <button onClick={() => void action(`/jobs/${j.id}/cancel`, "POST")}>取消任务</button>}
+          {j.state === "FAILED" && <button onClick={() => setRetryDraft({...j.params})}>调整参数后重试</button>}
           <button onClick={() => copy(j)}>复制配置到新任务</button>
         </div>
         <h3>处理尝试</h3>
@@ -318,6 +325,22 @@ export function Tasks({ copy }: { copy: (job: Row) => void }) {
           <p>近期网络 {bytes(j.transfer.recent_speed)}/s · 平均确认 {bytes(j.transfer.average_speed)}/s · 分段 {j.transfer.segments} · 异常 {j.transfer.retry_events} · 预计 {duration(j.transfer.eta)} · {j.transfer.route}</p>
           <ul>{j.transfer.streams.map((stream: Row) => <li key={stream.range}>范围 {stream.range} · {bytes(stream.bytes)} · {bytes(stream.speed)}/s</li>)}</ul>
         </details>}
+        {retryDraft && <details open><summary>重试参数</summary>
+          {retryProfile ? <Parameters profile={retryProfile} values={retryDraft} set={setRetryDraft}/> :
+            <p>等待读取已验证的服务器能力。</p>}
+          <button disabled={!retryProfile || a.working} onClick={() => void action(`/jobs/${j.id}/retry`, "POST", {params: retryDraft}).then(ok => {if (ok) setRetryDraft(null);})}>提交重试</button>
+        </details>}
+        {j.remote_id && <ExecutionLog key={j.id} path={`/jobs/${j.id}/execution-log`}/>}
+        {data.data.attempts.filter((r: Row) => r.id !== j.aid && r.remote_status?.execution_id).length > 0 &&
+          <Field label="查看历史日志"><select value={logAttempt?.id ?? ""} onChange={e => setLogAttempt(data.data.attempts.find((r: Row) => r.id === e.target.value) ?? null)}>
+            <option value="">选择执行尝试</option>
+            {data.data.attempts.filter((r: Row) => r.id !== j.aid && r.remote_status?.execution_id).map((r: Row) =>
+              <option key={r.id} value={r.id}>{date(r.created)} · {phases[r.state] ?? r.state}</option>)}
+          </select></Field>}
+        {logAttempt && <ExecutionLog key={logAttempt.id} path={query(`/jobs/${j.id}/execution-log`,
+          {attempt: logAttempt.id, execution: logAttempt.remote_status.execution_id})}/>}
+        {j.remote_status?.retained_until > Date.now()/1000 && <p>源文件保留至 {date(j.remote_status.retained_until)}，重试时可复用。</p>}
+        {j.remote_status?.progress?.elapsed != null && <p>GPU 已运行 {duration(j.remote_status.progress.elapsed)}</p>}
         <details><summary>参数快照</summary><pre>{JSON.stringify(j.params, null, 2)}</pre></details>
       </div>}
     </Modal>}

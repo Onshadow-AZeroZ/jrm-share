@@ -22,9 +22,9 @@ RUN python -m pip install --no-cache-dir -r requirements.txt \
     && python -c 'import ensurepip,pathlib,shutil; shutil.rmtree(pathlib.Path(ensurepip.__file__).parent / "_bundled", ignore_errors=True)'
 COPY jrmshare/ jrmshare/
 COPY --from=ui /web/dist/ web/dist/
-ARG JRM_RELEASE_VERSION=1.4.0
+ARG JRM_RELEASE_VERSION=1.5.0
 COPY deploy/client/acr.compose.yaml compose.yaml
-RUN sed -i "s/:1\.4\.0}/:${JRM_RELEASE_VERSION}}/g" compose.yaml
+RUN sed -i "s/:1\.5\.0}/:${JRM_RELEASE_VERSION}}/g" compose.yaml
 VOLUME ["/data"]
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=4s --start-period=30s CMD ["python","-m","jrmshare.standalone","client","health"]

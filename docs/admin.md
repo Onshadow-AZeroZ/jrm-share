@@ -55,17 +55,17 @@ docker compose -f deploy/server/compose.yaml logs server
 ## 构建与发布
 
 ```bash
-JRM_VERSION=1.4.0 ./scripts/images.sh build all
+JRM_VERSION=1.5.0 ./scripts/images.sh build all
 JRM_CLIENT_PLATFORMS=linux/arm64 JRM_IMAGE_PREFIX=validation/ ./scripts/images.sh build client
 ```
 
 推送时先登录指定的 ACR。用户名及密码可通过 Actions Secrets 或 Docker 凭据助手提供，避免在命令行中写入明文密码。
 
 ```bash
-ACR_REGISTRY=registry.cn-hangzhou.aliyuncs.com ACR_NAMESPACE=test_lib JRM_VERSION=1.4.0 \
+ACR_REGISTRY=registry.cn-hangzhou.aliyuncs.com ACR_NAMESPACE=test_lib JRM_VERSION=1.5.0 \
   ./scripts/images.sh publish all
 ```
 
-`publish` 默认推送客户端 amd64 和 arm64，Server、Worker 和单容器服务端推送 amd64。单容器标签为 `jrm-share-server:standalone-版本`。Client 版本标签为 `jrm-share:1.4.0`。已有 ACR Compose 部署使用 `jrm-share-server:server-1.4.0` 与 `jrm-share-server:worker-1.4.0`。仅构建或发布 Server 时，可用 `JRM_WORKER_VERSION` 指定配套 Worker 版本。稳定版本也输出主次版本标签。设置 `JRM_PUBLISH_LATEST=1` 才更新各组件的 latest 标签。脚本输出镜像摘要。GitHub Actions 支持手动构建与发布，`v1.0.0` 形态的 tag 触发发布。设置 `ACR_REGISTRY`、`ACR_NAMESPACE`、`ACR_USERNAME` 和 `ACR_PASSWORD` 四个 Secrets。镜像地址和版本写入 Compose 的 `JRM_*_IMAGE` 环境变量。
+`publish` 默认推送客户端 amd64 和 arm64，Server、Worker 和单容器服务端推送 amd64。单容器标签为 `jrm-share-server:standalone-版本`。Client 版本标签为 `jrm-share:1.5.0`。已有 ACR Compose 部署使用 `jrm-share-server:server-1.5.0` 与 `jrm-share-server:worker-1.5.0`。仅构建或发布 Server 时，可用 `JRM_WORKER_VERSION` 指定配套 Worker 版本。稳定版本也输出主次版本标签。设置 `JRM_PUBLISH_LATEST=1` 才更新各组件的 latest 标签。脚本输出镜像摘要。GitHub Actions 支持手动构建与发布，`v1.0.0` 形态的 tag 触发发布。设置 `ACR_REGISTRY`、`ACR_NAMESPACE`、`ACR_USERNAME` 和 `ACR_PASSWORD` 四个 Secrets。镜像地址和版本写入 Compose 的 `JRM_*_IMAGE` 环境变量。
 
 发布后先备份，再执行 `docker compose pull` 与 `docker compose up -d`。更新 Server 和 Worker 时使用同一版本。私有客户端镜像可单独分发仅有拉取权限的凭据。

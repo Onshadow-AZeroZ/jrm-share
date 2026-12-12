@@ -20,14 +20,14 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 
-from . import media
+from . import execution_log, media, worker, worker_ipc
 from .auth import Sessions, fingerprint, secret
 from .capabilities import MODEL_LIMITS, PARAMETERS, validated
 from .common import API, CHUNK, ID, SHA, Input, application, document, event_response, fail, frontend, fsync_dir, rate
 from .db import WORK, migrate, postgres
 from .server_range import byte_range
 from .wire import BUFFER, CONNECTIONS, MAX_SEGMENT, SEGMENT, Slots, write_at
-from .queue import (ACTIVE_GPU, OCCUPIED, TERMINAL, Config, Quotas, allocation, audit, available,
+from .queue import (ACTIVE_GPU, OCCUPIED, TERMINAL, WORK_FILE_MODE, Config, Quotas, allocation, audit, available,
                     cancel_job, current_profile, delete_workspace, grant, increment, jsonb, lock,
                     settings, usage, worker_status, workspace)
 
@@ -55,6 +55,7 @@ def initialize():
 
 def maintain(stop):
     previous_time, previous_net = 0.0, None
+    previous_sample, next_prune = time.monotonic(), 0
     while not stop.is_set():
         try:
             now = time.time()
@@ -68,6 +69,27 @@ def maintain(stop):
                 db.execute("""UPDATE jobs SET state='EXPIRED',finished=%s,updated=%s,error='WORKSPACE_MISSING'
                            WHERE state='RESULT_READY' AND result_size IS NULL""", (now, now))
                 grant(db, cfg, now)
+                sampled = time.monotonic()
+                gpu_used = db.execute("""SELECT state,count(*) AS n FROM jobs WHERE state=ANY(%s)
+                                       GROUP BY state""",
+                                      (list(ACTIVE_GPU) + ["WAITING_RESOURCES","QUEUED","UPLOADING","UPLOAD_AUTHORIZED"],)).fetchall()
+                states = {row["state"] for row in gpu_used}
+                if not worker_status(db)["online"]:
+                    reason = "worker_offline"
+                elif states.intersection(ACTIVE_GPU):
+                    reason = "executing"
+                elif states.intersection(UPLOAD):
+                    reason = "waiting_upload"
+                elif (cfg["paused"] or cfg["maintenance"] or "QUEUED" in states):
+                    reason = "waiting_scheduler"
+                elif "WAITING_RESOURCES" in states and shutil.disk_usage(WORK).free <= cfg["minimum_free"]:
+                    reason = "disk_low"
+                else:
+                    reason = "idle"
+                db.execute("""INSERT INTO gpu_time VALUES ((now() AT TIME ZONE 'UTC')::date,%s,%s)
+                              ON CONFLICT (day,reason) DO UPDATE SET seconds=gpu_time.seconds+excluded.seconds""",
+                           (reason, min(5, sampled - previous_sample)))
+                previous_sample = sampled
                 db.execute("DELETE FROM audit WHERE occurred<%s", (now - cfg["audit_days"] * 86400,))
             if not cfg["monitoring_enabled"]:
                 SYSTEM.clear()
@@ -85,8 +107,9 @@ def maintain(stop):
             with postgres() as db:
                 rows = db.execute("""SELECT id,state FROM jobs WHERE ((state=ANY(%s) AND lease<%s)
                                   OR (state=ANY(%s) AND NOT cleaned))
-                                  AND coalesce(cleanup_after,0)<%s ORDER BY updated LIMIT 12 FOR UPDATE SKIP LOCKED""",
-                                  (list(UPLOAD), now, list(TERMINAL), now)).fetchall()
+                                  AND coalesce(cleanup_after,0)<%s AND coalesce(retained_until,0)<%s
+                                  ORDER BY updated LIMIT 12 FOR UPDATE SKIP LOCKED""",
+                                  (list(UPLOAD), now, list(TERMINAL), now, now)).fetchall()
                 for row in rows:
                     try:
                         delete_workspace(row["id"])
@@ -98,29 +121,63 @@ def maintain(stop):
                         continue
                     db.execute("DELETE FROM upload_sessions WHERE job_id=%s", (row["id"],))
                     if row["state"] in UPLOAD:
-                        db.execute("""UPDATE jobs SET state='WAITING_RESOURCES',seen=0,offset_bytes=0,lease=NULL,upload_protocol=NULL,
+                        db.execute("""UPDATE jobs SET state='WAITING_RESOURCES',seen=0,offset_bytes=0,lease=NULL,upload_protocol=NULL,upload_started=NULL,
                                    reserved=0,error='UPLOAD_LEASE_EXPIRED',cleanup_error=NULL,cleanup_after=NULL,updated=%s WHERE id=%s""", (now, row["id"]))
                     elif row["state"] != "CLEANED":
                         next_state = "CLEANED" if row["state"] == "ACKNOWLEDGED" else row["state"]
-                        db.execute("UPDATE jobs SET state=%s,reserved=0,cleaned=true,cleanup_error=NULL,cleanup_after=NULL,updated=%s WHERE id=%s",
+                        db.execute("UPDATE jobs SET state=%s,reserved=0,cleaned=true,cleanup_error=NULL,cleanup_after=NULL,retained_until=NULL,updated=%s WHERE id=%s",
                                    (next_state, now, row["id"]))
                         audit(db, "system", "cleanup", row["id"])
+            if now >= next_prune:
+                execution_log.prune()
+                next_prune = now + 3600
         except Exception as exc:
             LOG.warning("maintenance cycle failed (%s)", type(exc).__name__)
         stop.wait(2)
+
+
+def verify_uploads(stop):
+    while not stop.is_set():
+        try:
+            with postgres() as db:
+                row = db.execute("""SELECT id,size,sha FROM jobs WHERE state='VERIFYING_INPUT'
+                                    ORDER BY updated LIMIT 1""").fetchone()
+            if row:
+                error = worker.check_input(row)
+                with postgres() as db:
+                    now = time.time()
+                    db.execute("""UPDATE jobs SET state=%s,error=%s,updated=%s,finished=%s,lease=NULL
+                                  WHERE id=%s AND state='VERIFYING_INPUT'""",
+                               ("FAILED" if error else "QUEUED", error, now, now if error else None, row["id"]))
+                continue
+        except Exception as exc:
+            LOG.warning("input verification cycle failed (%s)", type(exc).__name__)
+        stop.wait(0.5)
 
 
 @asynccontextmanager
 async def lifespan(_):
     await run_in_threadpool(initialize)
     stop = threading.Event()
+    listener = listener_thread = None
+    if os.environ.get("JRM_WORKER_MODE") == "native":
+        listener = worker_ipc.Listener(os.environ["JRM_WORKER_SOCKET"], int(os.environ["JRM_NATIVE_UID"]), worker.OPERATIONS)
+        listener_thread = threading.Thread(target=listener.serve_forever, daemon=True)
+        listener_thread.start()
     thread = threading.Thread(target=maintain, args=(stop,), daemon=True)
+    verifier = threading.Thread(target=verify_uploads, args=(stop,), daemon=True)
     thread.start()
+    verifier.start()
     try:
         yield
     finally:
         stop.set()
+        if listener:
+            await run_in_threadpool(listener.shutdown)
+            listener.server_close()
+            listener_thread.join()
         await run_in_threadpool(thread.join, 5)
+        await run_in_threadpool(verifier.join, 2)
 
 
 app = application("JRM Share Server", lifespan)
@@ -193,7 +250,7 @@ def owned(db, jid, uid, update=False):
 def view(row, position=None):
     keys = ("id", "name", "state", "created", "updated", "params", "capability", "progress", "error",
             "result_size", "result_sha", "result_meta", "offset_bytes", "size", "lease", "finished", "cleaned",
-            "acknowledged", "download_until")
+            "acknowledged", "download_until", "execution_id", "retained_until")
     return {**{k: row.get(k) for k in keys}, "position": position}
 
 
@@ -229,6 +286,7 @@ def info(request: Request):
         return {"api": 1, "server_id": cfg["server_id"], "name": cfg["name"],
                 "jasna": (worker.get("profile") or {}).get("jasna"), "gpu": worker.get("gpu"),
                 "online": worker["online"], "maintenance": cfg["maintenance"], "message": cfg["message"],
+                "pipeline_mode": cfg["pipeline_mode"],
                 "queue": db.execute("SELECT count(*) AS v FROM jobs WHERE state=ANY(%s)",
                                     (list(OCCUPIED) + ["WAITING_RESOURCES"],)).fetchone()["v"],
                 "user": user_view(current), "usage": usage(db, current["id"]),
@@ -336,16 +394,85 @@ def cancel(jid: str, request: Request):
         return view(owned(db, jid, current["id"]))
 
 
+class Retry(Input):
+    params: dict[str, str | int | float | bool | None] | None = None
+
+
 @app.post(API + "/jobs/{jid}/retry", status_code=201)
-def retry(jid: str, request: Request, idempotency_key: str = Header(pattern=r"^[a-zA-Z0-9_-]{16,100}$")):
+def retry(jid: str, request: Request, idempotency_key: str = Header(pattern=r"^[a-zA-Z0-9_-]{16,100}$"),
+          body: Retry | None = None):
     with postgres() as db:
-        current = user(db, bearer(request), False)
-        prior = owned(db, jid, current["id"])
+        lock(db)
+        account = user(db, bearer(request, True))
+        uid, quotas = account["id"], account["quotas"]
+        prior = owned(db, jid, uid, True)
+        if prior["retry_key"] == idempotency_key:
+            return view(prior)
         if prior["state"] not in ("FAILED", "CANCELED", "EXPIRED") or idempotency_key == prior["request_key"]:
-            fail(409, "RETRY_STATE", "只能为失败、取消或过期的任务创建新的执行尝试")
+            fail(409, "RETRY_STATE", "只能重新执行失败、取消或过期的任务")
+        cfg = settings(db)
+        if cfg["maintenance"] or account["paused"]:
+            fail(503, "QUEUE_PAUSED", "暂时停止接收任务")
+        profile = current_profile(db, cfg, quotas)
+        if not profile:
+            fail(409, "CAPABILITY_CHANGED", "服务端能力暂不可用")
+        try:
+            params = validated(profile, prior["params"] if not body or body.params is None else body.params, quotas)
+        except ValueError as exc:
+            fail(422, "PARAMETERS", str(exc))
+        now = time.time()
+        disk = allocation(db)
+        used = usage(db, uid)
+        if not all(available(quotas, used, key) for key in ("daily_gpu", "total_gpu")):
+            fail(429, "GPU_QUOTA", "GPU 用时已达配额")
+        reservation = int(prior["size"] * cfg["storage_factor"])
+        used["storage_bytes"] = db.execute("SELECT coalesce(sum(reserved),0) AS n FROM jobs WHERE user_id=%s",
+                                           (uid,)).fetchone()["n"]
+        if prior["state"] == "FAILED" and (prior["retained_until"] or 0) > now:
+            if disk["free"] - disk["unwritten"] - cfg["minimum_free"] < reservation - prior["size"]:
+                fail(507, "DISK_LOW", "工作区没有足够空间保留重试预约")
+            if not available(quotas, used, "storage_bytes", reservation - prior["reserved"]):
+                fail(429, "STORAGE_QUOTA", "重试预约超过存储配额")
+            # Retry uses the same workspace. The worker rechecks the input before starting Jasna.
+            db.execute("""UPDATE jobs SET state='QUEUED',retry_key=%s,params=%s,profile=%s,capability=%s,
+                          reserved=%s,retained_until=NULL,error=NULL,progress=NULL,finished=NULL,
+                          execution_id=NULL,cancel=false,updated=%s WHERE id=%s""",
+                       (idempotency_key, jsonb(params), jsonb(profile), profile["version"], reservation, now, jid))
+            return view(owned(db, jid, uid))
     return create(Create(name=prior["name"], size=prior["size"], sha256=prior["sha"],
-                         metadata=prior["metadata"], params=prior["params"], capability=prior["capability"]),
+                         metadata=prior["metadata"], params=params, capability=profile["version"]),
                   request, idempotency_key)
+
+
+def execution_log_response(db, row, execution, cursor):
+    attempt = (db.execute("SELECT id,outcome,elapsed,details FROM attempts WHERE id=%s AND job_id=%s",
+                          (execution, row["id"])).fetchone() if execution else
+               db.execute("""SELECT id,outcome,elapsed,details FROM attempts WHERE job_id=%s
+                             ORDER BY started DESC LIMIT 1""", (row["id"],)).fetchone())
+    if not attempt:
+        return {"execution_id": None, "entries": [], "cursor": 0, "available": False}
+    batch = execution_log.read(attempt["id"], cursor)
+    return batch | {"outcome": attempt["outcome"], "elapsed": attempt["elapsed"],
+                    "returncode": attempt["details"].get("returncode"), "signal": attempt["details"].get("signal")}
+
+
+@app.get(API + "/jobs/{jid}/execution-log")
+def job_execution_log(jid: str, request: Request, execution: str | None = Query(None, pattern=r"^[a-f0-9]{32}$"),
+                      cursor: int = Query(0, ge=0, le=execution_log.LIMIT)):
+    with postgres() as db:
+        account = user(db, bearer(request, True))
+        return execution_log_response(db, owned(db, jid, account["id"]), execution, cursor)
+
+
+@app.get(ADMIN + "/jobs/{jid}/execution-log")
+def admin_execution_log(jid: str, request: Request,
+                        execution: str | None = Query(None, pattern=r"^[a-f0-9]{32}$"),
+                        cursor: int = Query(0, ge=0, le=execution_log.LIMIT)):
+    with sessions.authenticated(request) as (db, _):
+        row = db.execute("SELECT id FROM jobs WHERE id=%s", (jid,)).fetchone()
+        if not row:
+            fail(404, "JOB_NOT_FOUND", "任务不存在")
+        return execution_log_response(db, row, execution, cursor)
 
 
 @app.post(API + "/jobs/{jid}/upload")
@@ -379,10 +506,12 @@ def open_upload_file(jid):
     folder = workspace(jid, True)
     file = folder / "input.video"
     try:
-        fd = os.open(file, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        fd = os.open(file, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, WORK_FILE_MODE)
     except FileExistsError:
         return os.open(file, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
+        if WORK_FILE_MODE == 0o660:
+            os.fchmod(fd, WORK_FILE_MODE)
         fsync_dir(folder)
         fsync_dir(WORK)
     except OSError:
@@ -406,8 +535,8 @@ def upload_credit(jid, authorization, uid, count, kind, fd):
             verify_upload_inode(jid, fd)
         account_data(db, uid, "up", count, current["quotas"])
         now = time.time()
-        db.execute("UPDATE jobs SET lease=%s,state='UPLOADING',updated=%s WHERE id=%s",
-                   (now + cfg["upload_lease"], now, jid))
+        db.execute("UPDATE jobs SET lease=%s,state='UPLOADING',updated=%s,upload_started=coalesce(upload_started,%s) WHERE id=%s",
+                   (now + cfg["upload_lease"], now, now, jid))
         speed = current["quotas"]["upload_rate"]
         return throttle(db, uid, "up", count, speed, True)
 
@@ -464,6 +593,8 @@ async def upload(jid: str, request: Request, upload_offset: int = Header(ge=0, l
                 state = "VERIFYING_INPUT" if position == row["size"] else "UPLOADING"
                 db.execute("UPDATE jobs SET offset_bytes=%s,state=%s,lease=%s,updated=%s WHERE id=%s",
                            (position, state, now + cfg["upload_lease"], now, jid))
+                if state == "VERIFYING_INPUT":
+                    db.execute("UPDATE jobs SET upload_seconds=greatest(0,%s-upload_started) WHERE id=%s", (now, jid))
             TRANSFERS.record(uid, "up", jid, 0, elapsed)
             return {"offset": position, "state": state}
 
@@ -582,6 +713,12 @@ def download(jid: str, request: Request):
                                       WHERE user_id=%s AND download_until>%s""", (uid, now)).fetchone()["n"]
         if active_count >= CONNECTIONS:
             fail(429, "RATE_LIMIT", "此账户达到并行下载上限")
+        if not live["download_active"] or (live["download_until"] or 0) < now:
+            cfg = settings(db)
+            active_jobs = db.execute("""SELECT count(*) AS n FROM jobs WHERE download_until>%s AND download_active>0""",
+                                     (now,)).fetchone()["n"]
+            if active_jobs >= cfg["active_downloads"]:
+                fail(429, "RATE_LIMIT", "下载任务并发已满")
         if (live["download_until"] or 0) < now:
             db.execute("UPDATE jobs SET download_active=0 WHERE id=%s", (jid,))
         elif live["download_active"] >= CONNECTIONS:
@@ -679,7 +816,15 @@ def overview(request: Request):
         active = db.execute("SELECT * FROM jobs WHERE state=ANY(%s)", (list(ACTIVE_GPU),)).fetchone()
         recent = db.execute("SELECT count(*) AS v FROM users WHERE last_seen>%s", (now - 300,)).fetchone()["v"]
         cfg = settings(db)
+        pipeline = db.execute("""SELECT j.id,j.name,j.state,j.size,j.offset_bytes,j.progress,j.retained_until,
+                                         j.result_size,j.download_active,j.updated,u.name AS username
+                                  FROM jobs j JOIN users u ON u.id=j.user_id
+                                  WHERE j.state=ANY(%s) ORDER BY j.updated DESC LIMIT 80""",
+                              (list(OCCUPIED) + ["WAITING_RESOURCES"],)).fetchall()
+        utilization = db.execute("""SELECT reason,sum(seconds) AS seconds FROM gpu_time
+                                     WHERE day=(now() AT TIME ZONE 'UTC')::date GROUP BY reason""").fetchall()
         return {"storage": allocation(db), "worker": worker_status(db), "states": counts,
+                "pipeline": pipeline, "gpu_time": utilization, "transfers": TRANSFERS.report()["recent"],
                 "active": view(active) if active else None, "recent": recent, "settings": cfg,
                 "capability": current_profile(db, cfg), "system": dict(SYSTEM) if cfg["monitoring_enabled"] else {}}
 
@@ -1159,7 +1304,9 @@ def complete_upload(jid: str, request: Request):
                 or counts["size"] != row["size"] or row["offset_bytes"] != row["size"]):
             fail(409, "UPLOAD_OFFSET", "仍有分段未确认")
         # The existing Worker verifies length and whole-file SHA-256 before QUEUED.
-        db.execute("UPDATE jobs SET state='VERIFYING_INPUT',updated=%s WHERE id=%s", (time.time(), jid))
+        now = time.time()
+        db.execute("""UPDATE jobs SET state='VERIFYING_INPUT',updated=%s,
+                      upload_seconds=greatest(0,%s-upload_started) WHERE id=%s""", (now, now, jid))
     return {"state": "VERIFYING_INPUT"}
 
 
