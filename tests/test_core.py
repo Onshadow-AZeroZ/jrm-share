@@ -138,6 +138,9 @@ class ReplacementTests(unittest.TestCase):
             artifacts.mkdir()
             original = root / "clip.mp4"
             original.write_bytes(b"original video")
+            if os.geteuid() == 0:
+                os.chown(original, 10001, 10001)
+            original_owner = (original.stat().st_uid, original.stat().st_gid)
             vid, tid, jid = (uuid.uuid4().hex for _ in range(3))
             item = artifacts / (vid + ".mp4")
             item.write_bytes(b"edited video")
@@ -166,6 +169,7 @@ class ReplacementTests(unittest.TestCase):
                 replacement.finalize(tx, row, root_desc)
                 self.assertEqual(flags[-2:], ["committed", "cleaned"])
                 self.assertEqual(list(root.iterdir()), [original])
+                self.assertEqual((original.stat().st_uid, original.stat().st_gid), original_owner)
 
 
 if __name__ == "__main__":

@@ -10,10 +10,10 @@ FROM python:3.13-slim-trixie
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 JRM_DATA=/data JRM_MEDIA=/media JRM_WEB=/app/web/dist
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::Retries=3 update \
-    && apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg ca-certificates libzstd1 tini util-linux \
+    && apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg ca-certificates libzstd1 tini \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 jrm && useradd --no-log-init -u 10001 -g 10001 -m jrm \
-    && mkdir -p /data /media && chown 10001:10001 /data && chmod 0700 /data
+    && install -d -m 0700 /data && mkdir -p /media
 WORKDIR /app
 COPY requirements.txt ./
 RUN python -m pip install --no-cache-dir -r requirements.txt \
@@ -22,9 +22,9 @@ RUN python -m pip install --no-cache-dir -r requirements.txt \
     && python -c 'import ensurepip,pathlib,shutil; shutil.rmtree(pathlib.Path(ensurepip.__file__).parent / "_bundled", ignore_errors=True)'
 COPY jrmshare/ jrmshare/
 COPY --from=ui /web/dist/ web/dist/
-ARG JRM_RELEASE_VERSION=1.5.0
+ARG JRM_RELEASE_VERSION=1.5.1
 COPY deploy/client/acr.compose.yaml compose.yaml
-RUN sed -i "s/:1\.5\.0}/:${JRM_RELEASE_VERSION}}/g" compose.yaml
+RUN sed -i "s/:1\.5\.1}/:${JRM_RELEASE_VERSION}}/g" compose.yaml
 VOLUME ["/data"]
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=4s --start-period=30s CMD ["python","-m","jrmshare.standalone","client","health"]

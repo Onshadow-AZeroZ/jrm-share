@@ -27,13 +27,15 @@ JRM Share（Jasna Remote Manager Share）把本地视频管理和远程单 GPU �
 
 ### 客户端
 
-在 Container Manager 拉取 `azeroz/jrm-client:1.5.0`（AMD64），然后创建容器。也可以使用阿里云镜像 `registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share:1.5.0`。
+在 Container Manager 拉取 `azeroz/jrm-client:1.5.1`（AMD64），然后创建容器。也可以使用阿里云镜像 `registry.cn-hangzhou.aliyuncs.com/test_lib/jrm-share:1.5.1`。
 
 | 设置 | 填写内容 |
 | --- | --- |
 | 端口 | 宿主机 `9080/TCP` → 容器 `8080/TCP` |
 | 数据 | 专用可写目录 → `/data`，保留此目录供升级使用 |
-| 视频 | 视频目录 → `/media/videos`，需要写回成果时给容器用户 UID/GID `10001:10001` 写权限 |
+| 视频 | 视频目录 → `/media/videos`，需要写回成果时使用读写挂载 |
+
+默认保留镜像的运行用户，容器启动时会直接使用挂载目录。已有旧容器可保留原数据和视频挂载，重新创建时移除手动设置的 UID/GID。容器默认以 root 运行，适合在可信局域网内使用。
 
 打开 `http://NAS的IP:9080/`，首次访问直接创建本地账户。升级时沿用原 `/data` 和已有账户，把容器端口改为 `8080`。客户端网页请仅在可信局域网访问，并在部署后及时创建账户。
 

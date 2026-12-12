@@ -20,7 +20,6 @@ PG = Path("/usr/lib/postgresql/17/bin")
 PGUSER = ("setpriv", "--reuid=postgres", "--regid=postgres", "--init-groups", "--reset-env")
 APPUSER = ("setpriv", "--reuid=jrm", "--regid=jrm", "--init-groups", "--reset-env")
 CADDYUSER = ("setpriv", "--reuid=www-data", "--regid=www-data", "--init-groups", "--reset-env")
-CLIENTUSER = ("setpriv", "--reuid=jrm", "--regid=jrm", "--init-groups", "--no-new-privs")
 UVICORN = (sys.executable, "-m", "uvicorn")
 STOP = False
 NATIVE = os.environ.get("JRM_WORKER_MODE") == "native"
@@ -219,10 +218,6 @@ def stop(*_):
 
 
 def run_client():
-    if os.geteuid() == 0:
-        prepare_directory(DATA, "jrm")
-        os.environ["HOME"] = "/home/jrm"
-        os.execvp(CLIENTUSER[0], (*CLIENTUSER, sys.executable, "-m", "jrmshare.standalone", "client"))
     os.execl(sys.executable, *UVICORN, "jrmshare.client:app", "--host", "0.0.0.0", "--port", "8080",
              "--no-proxy-headers", "--no-access-log")
 

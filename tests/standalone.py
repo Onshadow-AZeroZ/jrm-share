@@ -3,6 +3,7 @@
 import argparse
 import http.cookiejar
 import json
+import os
 import re
 import ssl
 import subprocess
@@ -29,12 +30,12 @@ def until(attempt, timeout=125):
             time.sleep(1)
 
 
-def exercise(image, side):
+def exercise(image, side, docker_args=(), expected_data=None):
     server = side == "server"
     container_port = "8443" if server else "8080"
     protocol = "https" if server else "http"
     environment = ("-e", "JRM_ADDRESS=127.0.0.1") if server else ()
-    name = docker("run", "-d", *environment, "-p", f"127.0.0.1::{container_port}", image)
+    name = docker("run", "-d", *environment, *docker_args, "-p", f"127.0.0.1::{container_port}", image)
     try:
         port = docker("port", name, container_port).rsplit(":", 1)[1]
         url = f"{protocol}://127.0.0.1:{port}"
@@ -85,7 +86,10 @@ def exercise(image, side):
             assert json.loads(request(prefix + "/setup")) == {"required": False}
             assert docker("logs", name).count("Setup code:") == len(code)
             assert json.loads(request(prefix + "/login", login))["username"] == login["username"]
-        print(f"{side}: {protocol.upper()}, first-web-visit setup, login and restart passed")
+        if expected_data:
+            assert docker("exec", name, "stat", "-c", "%u:%g:%a", "/data") == expected_data
+        print(f"{side}: {protocol.upper()}, first-web-visit setup, login and restart passed"
+              + (f"; existing /data kept {expected_data}" if expected_data else ""))
     except Exception:
         logs = docker("logs", name)
         print(re.sub(r"(Setup code: )\S+", r"\1[redacted]", logs), file=sys.stderr)
@@ -94,10 +98,38 @@ def exercise(image, side):
         docker("rm", "-fv", name)
 
 
+def exercise_data_permissions(image):
+    with tempfile.TemporaryDirectory() as host:
+        mode = "750"
+        os.chmod(host, int(mode, 8))
+        mount = ("--mount", f"type=bind,source={host},target=/data")
+        try:
+            exercise(image, "client", mount, f"{os.getuid()}:{os.getgid()}:{mode}")
+        finally:
+            docker("run", "--rm", *mount, "--entrypoint", "python", image, "-c",
+                   "import os, shutil; shutil.rmtree('/data/artifacts', ignore_errors=True); "
+                   "shutil.rmtree('/data/previews', ignore_errors=True); os.chmod('/data', 0o750)")
+    # Test a private directory from the old image and a UID chosen on another host.
+    for account, mode, extra in (
+        ("10001:10001", "700", ("--cap-drop=ALL", "--cap-add=DAC_OVERRIDE", "--cap-add=FOWNER")),
+        ("23456:23456", "750", ()),
+        ("23456:23456", "750", ("--user=23456:23456",)),
+    ):
+        volume = docker("volume", "create")
+        try:
+            mount = ("-v", volume + ":/data")
+            docker("run", "--rm", *mount, "--entrypoint", "install", image,
+                   "-d", "-o", account.split(":")[0], "-g", account.split(":")[1], "-m", mode, "/data")
+            exercise(image, "client", (*mount, *extra), f"{account}:{mode}")
+        finally:
+            docker("volume", "rm", volume)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--server")
     parser.add_argument("--client")
+    parser.add_argument("--client-data-permissions", action="store_true")
     args = parser.parse_args()
     if not (args.server or args.client):
         parser.error("pass at least one image with --server or --client")
@@ -105,3 +137,5 @@ if __name__ == "__main__":
         exercise(args.server, "server")
     if args.client:
         exercise(args.client, "client")
+        if args.client_data_permissions:
+            exercise_data_permissions(args.client)

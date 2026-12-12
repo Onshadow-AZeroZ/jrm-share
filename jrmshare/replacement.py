@@ -53,7 +53,7 @@ def set_stage(tx, stage, job_state=None, **fields):
     tx.update(data)
 
 
-def prepare(fd, stage, tx, path, row, permissions):
+def prepare(fd, stage, tx, path, row, permissions, ownership=None):
     existing = signature(fd, stage)
     owner = json.loads(tx["staged"]) if tx["staged"] else None
     if existing:
@@ -85,7 +85,23 @@ def prepare(fd, stage, tx, path, row, permissions):
                 shutil.copyfileobj(input_file, stream, 2**20)
             stream.flush()
             os.fchmod(out, permissions)
-            os.fsync(out)
+    if ownership:
+        # New files should remain accessible to the media owner when Docker
+        # starts the client as root. Some filesystems assign ownership themselves.
+        with media.regular_at(fd, stage) as target:
+            current = os.fstat(target)
+            if (current.st_dev, current.st_ino) != (owner["dev"], owner["ino"]):
+                raise media.Invalid("暂存文件在保存期间发生变化")
+            uid, gid = ownership
+            if current.st_uid != uid or (gid != -1 and current.st_gid != gid):
+                try:
+                    os.fchown(target, uid, gid)
+                except PermissionError:
+                    pass
+            os.fsync(target)
+    else:
+        with media.regular_at(fd, stage) as target:
+            os.fsync(target)
     staged = signature(fd, stage)
     if not staged or (staged["dev"], staged["ino"]) != (owner["dev"], owner["ino"]) or not check(
             fd, stage, staged, row["result_sha"]):
@@ -108,6 +124,7 @@ def finalize(tx, row, root):
         same = replace and dest == source_name
         if tx["stage"] in ("planned", "preparing"):
             permissions = 0o660
+            ownership = None
             if replace:
                 if not check(fd, source_name, src, src_sha, ctime=True):
                     raise media.Invalid("原视频自选取后已变更，事务已停止")
@@ -115,7 +132,15 @@ def finalize(tx, row, root):
                 if original_stat is None:
                     raise media.Invalid("原视频已移动")
                 permissions = stat.S_IMODE(original_stat.st_mode) & 0o666
-            staged = prepare(fd, stage, tx, artifact_path, row, permissions)
+                if os.geteuid() == 0:
+                    ownership = (original_stat.st_uid, original_stat.st_gid)
+            elif os.geteuid() == 0:
+                try:
+                    with media.source_file(root={"mount": row["mount"]}, path=row["path"]) as original:
+                        ownership = (os.fstat(original).st_uid, -1)
+                except (KeyError, OSError, ValueError):
+                    pass
+            staged = prepare(fd, stage, tx, artifact_path, row, permissions, ownership)
         else:
             staged = json.loads(tx["staged"])
         published = check(fd, dest, staged, row["result_sha"])

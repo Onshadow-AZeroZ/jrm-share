@@ -2,10 +2,12 @@
 
 ## Windows、Linux 和 NAS
 
-- **Linux**：使用 `deploy/client/.env.example`。将 `JRM_MEDIA_DIR` 指向媒体目录，给镜像 UID 10001 读权限。需要保存或替换时还要给目标目录写权限。
+- **Linux**：使用 `deploy/client/.env.example`。将 `JRM_MEDIA_DIR` 指向媒体目录。需要保存或替换时，使用读写挂载。
 - **Windows Docker Desktop**：启用 Linux 容器，将 `deploy/client/windows.env.example` 复制为同目录的 `.env`，将视频地址改为 `C:/Users/…/Videos`，并允许 Docker Desktop 挂载该路径。
 - **NAS**：按 [Container Manager 部署](../README.md#在-container-manager-部署) 创建容器，把宿主机 9080 映射到容器 8080，通过 `http://NAS的IP:9080/` 访问。客户端网页请只在可信局域网内使用。
 - **多个目录**：在容器设置中把其他视频目录分别挂载到 `/media/电影`、`/media/存档` 等独立子目录。在客户端设置页面添加每个挂载的相对路径。只读源使用只读 bind 并保持客户端根目录的可写选项关闭。另设一处可写目录用于保存输出。
+
+Client 1.5.1 默认沿用镜像的 root 用户，启动时保留宿主机挂载的属主和权限。已有部署可以复用原 `/data`、视频目录和端口。若曾手动锁定 UID/GID，重建时恢复默认用户。可自选非 root 用户，使用该方式时需保证 Docker 挂载对该用户可写。
 
 首次访问网页时直接创建本地账户。已有账户直接登录。本地密码由设备所有者保管。普通用户的远程令牌由服务器管理员签发，不同服务器分别设置。
 

@@ -15,7 +15,6 @@ services:
       JRM_TLS_DIRECTIVE: tls internal
   client:
     image: jrm-share-client:${JRM_TEST_CLIENT_VERSION:-${JRM_TEST_VERSION:-1.0.0}}
-    user: "10001:10001"
     volumes:
       - software-client:/data
       - software-media:/media/videos
