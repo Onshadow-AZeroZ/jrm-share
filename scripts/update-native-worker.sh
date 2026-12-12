@@ -4,6 +4,8 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 runner=/opt/jrm-native-worker
 [[ -x $runner/venv/bin/python ]] || { echo 'Native Worker is not installed.' >&2; exit 1; }
+source "$repo/scripts/native-venv.sh"
+prepare_native_venv "$runner/venv"
 "$runner/venv/bin/python" -m pip install -r "$repo/requirements.txt"
 systemctl stop jrm-native-worker
 install -m 0644 "$repo"/jrmshare/*.py "$runner/jrmshare/"

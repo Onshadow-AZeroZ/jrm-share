@@ -57,9 +57,8 @@ runuser -u "$worker_user" -G jrmshare-worker -- test -w "$data_dir/work"
 runuser -u "$worker_user" -G jrmshare-worker -- test -x "$ipc_dir"
 
 install -d -m 0755 "$runner" "$runner/jrmshare" /etc/systemd/system/jrm-native-worker.service.d
-if [[ ! -x $runner/venv/bin/python ]]; then
-  python3 -m venv "$runner/venv"
-fi
+source "$source_dir/scripts/native-venv.sh"
+prepare_native_venv "$runner/venv"
 "$runner/venv/bin/python" -m pip install -r "$source_dir/requirements.txt"
 # Stop the old runner only after the venv has been prepared.
 if systemctl is-active --quiet jrm-native-worker; then

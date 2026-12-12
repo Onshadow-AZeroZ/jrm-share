@@ -15,6 +15,8 @@ read -r -p '拥有已激活 Jasna 的宿主机用户名: ' JRM_NATIVE_USER
 sudo ./scripts/install-native-worker.sh "$JRM_NATIVE_USER" /srv/jrm-share/data /srv/jrm-share/runtime
 ```
 
+如果旧版安装包在依赖安装时出现 `No module named pip`，安装 Ubuntu 的 `python3-venv` 后执行 `sudo /opt/jrm-native-worker/venv/bin/python -m ensurepip --upgrade`，再重新运行安装。新版安装包会尝试自动补齐已有虚拟环境里的 pip。
+
 默认使用该用户的 `~/jasna/jasna` 和 `~/jasna-config`。可以在上述命令追加两个实参指定实际的可执行文件和配置目录。准备好的配置在 `/etc/jrm-native-worker.env`。由管理员维护的可选代理或缓存变量可以放在 root 私有的 `/etc/jrm-native-worker.local.env`，更新脚本会沿用。重建容器和服务之前先空队列。
 
 ## 启动 Server 与 Worker
