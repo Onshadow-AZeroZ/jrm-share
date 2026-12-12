@@ -87,7 +87,8 @@ def exercise(image, side, docker_args=(), expected_data=None):
             assert docker("logs", name).count("Setup code:") == len(code)
             assert json.loads(request(prefix + "/login", login))["username"] == login["username"]
         if expected_data:
-            assert docker("exec", name, "stat", "-c", "%u:%g:%a", "/data") == expected_data
+            actual_data = docker("exec", name, "stat", "-c", "%u:%g:%a", "/data")
+            assert actual_data == expected_data, (actual_data, expected_data)
         print(f"{side}: {protocol.upper()}, first-web-visit setup, login and restart passed"
               + (f"; existing /data kept {expected_data}" if expected_data else ""))
     except Exception:
@@ -117,7 +118,8 @@ def exercise_data_permissions(image):
     ):
         volume = docker("volume", "create")
         try:
-            mount = ("-v", volume + ":/data")
+            # Keep Docker's empty-volume initialization from restoring image metadata.
+            mount = ("--mount", f"type=volume,source={volume},target=/data,volume-nocopy")
             docker("run", "--rm", *mount, "--entrypoint", "install", image,
                    "-d", "-o", account.split(":")[0], "-g", account.split(":")[1], "-m", mode, "/data")
             exercise(image, "client", (*mount, *extra), f"{account}:{mode}")
